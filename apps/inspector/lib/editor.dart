@@ -17,6 +17,7 @@ class NoteEditor extends StatefulWidget {
   final String drawing;
   final Pin pin;
   final List<String> recent;
+
   @override
   State<NoteEditor> createState() => _NoteEditorState();
 }
@@ -25,7 +26,9 @@ class _NoteEditorState extends State<NoteEditor> {
   late final text = TextEditingController(text: widget.pin.note);
   final photos = <Photo>[];
   Future<void> writes = Future.value();
-  bool busy = true, failed = false;
+  int revision = 0, persistedRevision = 0;
+  bool busy = true, failed = false, showRecent = false;
+  late bool hasSaved = widget.pin.note.isNotEmpty;
   String? error;
 
   @override
@@ -36,7 +39,10 @@ class _NoteEditorState extends State<NoteEditor> {
 
   Future<void> load() async {
     try {
-      photos.addAll(await widget.store.photos(widget.pin.id));
+      final existing = await widget.store.photos(widget.pin.id);
+      if (!mounted) return;
+      photos.addAll(existing);
+      hasSaved = hasSaved || existing.isNotEmpty;
     } catch (_) {
       failed = true;
     }
@@ -50,15 +56,23 @@ class _NoteEditorState extends State<NoteEditor> {
   }
 
   Future<void> save(String note) {
-    // Serialize edits so a slow write never overwrites newer text.
+    final current = ++revision;
+    setState(() => error = null);
+    // Serialize edits. Only the latest acknowledged write can say "saved".
     writes = writes.then((_) async {
       try {
         await widget.store.save(widget.drawing, widget.pin, note);
-        if (mounted && error != null) setState(() => error = null);
+        if (mounted && revision == current) {
+          setState(() {
+            hasSaved = true;
+            persistedRevision = current;
+            error = null;
+          });
+        }
       } catch (_) {
-        if (mounted) {
+        if (mounted && revision == current) {
           setState(
-            () => error = 'Could not save. Check device storage and try again.',
+            () => error = 'Not saved. Check device storage, then retry.',
           );
         }
       }
@@ -66,16 +80,17 @@ class _NoteEditorState extends State<NoteEditor> {
     return writes;
   }
 
-  Future<void> action(Future<void> Function() run) async {
+  Future<void> action(Future<void> Function() change) async {
     if (busy) return;
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      await run();
+      await change();
     } catch (_) {
-      error = 'Could not complete the change. Check permissions and storage.';
+      error =
+          'Change not saved. Check permissions and device storage, then retry.';
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -86,65 +101,85 @@ class _NoteEditorState extends State<NoteEditor> {
       source: source,
       requestFullMetadata: false,
     );
-    if (file == null) return;
-    await save(text.text);
-    if (error != null) return;
+    if (file == null || !mounted) return;
     final photo = (id: const Uuid().v4(), bytes: await file.readAsBytes());
-    await widget.store.attach(widget.pin.id, photo);
+    await writes;
+    await widget.store.saveWithPhoto(
+      widget.drawing,
+      widget.pin,
+      text.text,
+      photo,
+    );
+    if (!mounted) return;
     photos.add(photo);
+    hasSaved = true;
+    persistedRevision = revision;
+    error = null;
   });
 
   Future<void> finish({bool delete = false}) => action(() async {
     await writes;
-    if (delete || (text.text.trim().isEmpty && photos.isEmpty)) {
+    final blank = text.text.trim().isEmpty && photos.isEmpty;
+    if (delete || blank) {
       await widget.store.remove(widget.pin.id);
-    } else {
-      await save(text.text.trim());
+      if (mounted) Navigator.pop(context, hasSaved ? 'deleted' : 'discarded');
+      return;
     }
-    if (mounted && error == null) Navigator.pop(context);
+    await save(text.text.trim());
+    if (mounted && error == null) Navigator.pop(context, 'saved');
   });
 
-  Future<void> confirmDelete() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete this observation and its photos?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true && mounted) await finish(delete: true);
-  }
+  Future<bool> confirm(String question, String verb) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(question),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Keep'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(verb),
+            ),
+          ],
+        ),
+      ) ??
+      false;
 
   @override
   Widget build(BuildContext context) {
-    final term = text.text.trim().toLowerCase();
-    final suggestions = widget.recent
-        .where((n) => n.toLowerCase().contains(term) && n.toLowerCase() != term)
-        .take(3);
-    final camera =
-        kIsWeb ||
-        [
-          TargetPlatform.iOS,
-          TargetPlatform.android,
-        ].contains(defaultTargetPlatform);
     if (failed) {
-      return ListTile(
-        title: const Text('Could not load photos.'),
-        trailing: TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
+      return SafeArea(
+        child: ListTile(
+          title: const Text(
+            'Photos could not be loaded. Your draft was not changed.',
+          ),
+          trailing: TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
         ),
       );
     }
+    final term = text.text.trim().toLowerCase();
+    final suggestions = widget.recent
+        .where((n) => n.toLowerCase().contains(term) && n.toLowerCase() != term)
+        .take(3)
+        .toList();
+    final camera = [
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    ].contains(defaultTargetPlatform);
+    final saving = revision != persistedRevision;
+    final status = error != null
+        ? error!
+        : saving
+        ? 'Saving on this device…'
+        : hasSaved
+        ? 'Saved on this device'
+        : 'Only stored on this device';
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -152,10 +187,10 @@ class _NoteEditorState extends State<NoteEditor> {
       },
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
-          20,
-          14,
-          20,
-          MediaQuery.viewInsetsOf(context).bottom + 20,
+          18,
+          12,
+          18,
+          MediaQuery.viewInsetsOf(context).bottom + 16,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -164,57 +199,93 @@ class _NoteEditorState extends State<NoteEditor> {
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    'Observation ${widget.pin.number}   ·   Page ${widget.pin.page}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Observation ${widget.pin.number}',
+                        style: Theme.of(context).textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        'Page ${widget.pin.page}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ),
                 ),
-                IconButton(
-                  onPressed: busy ? null : confirmDelete,
-                  tooltip: 'Delete',
-                  icon: const Icon(Icons.delete_outline),
-                ),
+                if (hasSaved)
+                  IconButton(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            if (await confirm(
+                                  'Delete this observation and its photos?',
+                                  'Delete',
+                                ) &&
+                                mounted) {
+                              await finish(delete: true);
+                            }
+                          },
+                    tooltip: 'Delete observation',
+                    icon: const Icon(Icons.delete_outline),
+                  ),
                 FilledButton(
-                  onPressed: busy ? null : finish,
+                  onPressed: busy ? null : () => finish(),
                   child: const Text('Done'),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             TextField(
               controller: text,
               autofocus: true,
               readOnly: busy,
               minLines: 2,
-              maxLines: 5,
+              maxLines: 4,
               decoration: const InputDecoration(
-                hintText: 'Write your observation',
+                labelText: 'Observation',
+                hintText: 'What did you see here?',
+                alignLabelWithHint: true,
               ),
-              onChanged: (s) {
-                setState(() {});
-                save(s);
-              },
+              onChanged: save,
             ),
-            for (final s in suggestions)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                leading: const Icon(Icons.history),
-                title: Text(s, maxLines: 2, overflow: TextOverflow.ellipsis),
-                onTap: busy
-                    ? null
-                    : () {
-                        setState(() => text.text = s);
-                        save(s);
-                      },
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                children: [
+                  Icon(
+                    error != null
+                        ? Icons.error_outline
+                        : hasSaved && !saving
+                        ? Icons.check_circle_outline
+                        : Icons.phone_android,
+                    size: 16,
+                    color: error == null
+                        ? const Color(0xff44596a)
+                        : Theme.of(context).colorScheme.error,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Semantics(
+                      liveRegion: error != null,
+                      child: Text(
+                        status,
+                        style: TextStyle(
+                          color: error == null
+                              ? const Color(0xff44596a)
+                              : Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            if (error != null)
-              Text(
-                error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
+            ),
+            const SizedBox(height: 4),
             Wrap(
-              spacing: 8,
+              spacing: 4,
+              runSpacing: 2,
               children: [
                 if (camera)
                   TextButton.icon(
@@ -227,40 +298,91 @@ class _NoteEditorState extends State<NoteEditor> {
                   icon: const Icon(Icons.add_photo_alternate_outlined),
                   label: const Text('Add photo'),
                 ),
+                if (widget.recent.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () => setState(() => showRecent = !showRecent),
+                    icon: Icon(showRecent ? Icons.expand_less : Icons.history),
+                    label: const Text('Reuse a note'),
+                  ),
               ],
             ),
+            if (showRecent && suggestions.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(8),
+                child: Text('No matching notes from this drawing.'),
+              ),
+            if (showRecent)
+              for (final s in suggestions)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.history),
+                  title: Text(s, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  onTap: busy
+                      ? null
+                      : () {
+                          text.value = TextEditingValue(
+                            text: s,
+                            selection: TextSelection.collapsed(
+                              offset: s.length,
+                            ),
+                          );
+                          setState(() => showRecent = false);
+                          save(s);
+                        },
+                ),
             if (photos.isNotEmpty)
               SizedBox(
-                height: 100,
-                child: ListView(
+                height: 96,
+                child: ListView.separated(
                   scrollDirection: Axis.horizontal,
-                  children: [
-                    for (final photo in photos)
-                      Stack(
+                  itemCount: photos.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final photo = photos[i];
+                    return ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Stack(
                         children: [
                           Image.memory(
                             photo.bytes,
                             cacheWidth: 256,
-                            width: 112,
-                            height: 100,
+                            width: 110,
+                            height: 96,
                             fit: BoxFit.cover,
+                            semanticLabel: 'Photo ${i + 1} of ${photos.length}',
+                            errorBuilder: (_, _, _) => const SizedBox(
+                              width: 110,
+                              height: 96,
+                              child: Center(child: Text('No preview')),
+                            ),
                           ),
                           Positioned(
                             right: 0,
                             child: IconButton.filledTonal(
-                              tooltip: 'Remove photo',
-                              icon: const Icon(Icons.close, size: 15),
+                              tooltip: 'Remove photo ${i + 1}',
+                              icon: const Icon(Icons.close, size: 16),
                               onPressed: busy
                                   ? null
-                                  : () => action(() async {
-                                      await widget.store.detach(photo.id);
-                                      photos.remove(photo);
-                                    }),
+                                  : () async {
+                                      if (await confirm(
+                                            'Remove photo ${i + 1} from this point?',
+                                            'Remove',
+                                          ) &&
+                                          mounted) {
+                                        await action(() async {
+                                          await widget.store.detach(photo.id);
+                                          photos.remove(photo);
+                                        });
+                                      }
+                                    },
                             ),
                           ),
                         ],
                       ),
-                  ],
+                    );
+                  },
                 ),
               ),
           ],

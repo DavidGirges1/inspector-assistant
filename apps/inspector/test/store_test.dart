@@ -69,4 +69,36 @@ void main() {
     );
     expect(await db.pins(a.id), isEmpty);
   });
+
+  test(
+    'training drawing reopens its own pins without colliding with imports',
+    () async {
+      final db = SiteStore(NativeDatabase.memory());
+      addTearDown(db.close);
+      final a = await db.openSample(bytes);
+      final imported = await db.importPdf(SiteStore.sampleName, bytes);
+      await db.save(a.id, point, 'Window');
+      expect(await db.openSample(bytes), a);
+      expect((await db.libraryEntries()).map((e) => (e.drawing.id, e.count)), [
+        (imported.id, 0),
+        (a.id, 1),
+      ]);
+    },
+  );
+
+  test('an attached photo and its text commit or roll back together', () async {
+    final db = SiteStore(NativeDatabase.memory());
+    addTearDown(db.close);
+    final drawing = await db.importPdf('sample.pdf', bytes);
+    final photo = (id: 'photo-1', bytes: bytes);
+    await db.saveWithPhoto(drawing.id, point, '', photo);
+    expect((await db.pins(drawing.id)).single.note, '');
+    expect((await db.photos(point.id)).single.bytes, bytes);
+    await expectLater(
+      db.saveWithPhoto(drawing.id, point, 'Uncommitted', photo),
+      throwsA(anything),
+    );
+    expect((await db.pins(drawing.id)).single.note, '');
+    expect(await db.photos(point.id), hasLength(1));
+  });
 }

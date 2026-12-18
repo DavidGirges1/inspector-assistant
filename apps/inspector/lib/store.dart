@@ -3,6 +3,7 @@ import 'package:drift_flutter/drift_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 typedef Drawing = ({String id, String name});
+typedef DrawingEntry = ({Drawing drawing, int count});
 typedef Pin = ({
   String id,
   int number,
@@ -69,6 +70,29 @@ class SiteStore extends GeneratedDatabase {
     return (id: id, name: name);
   }
 
+  static const sampleId = 'training-sheet-v1';
+  static const sampleName = 'Training drawing.pdf';
+
+  Future<Drawing> openSample(Uint8List bytes) async {
+    await customStatement(
+      'INSERT INTO drawings(id,name,data) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',
+      [sampleId, sampleName, bytes],
+    );
+    return (id: sampleId, name: sampleName);
+  }
+
+  Future<List<DrawingEntry>> libraryEntries() async => [
+    for (final row in await customSelect(
+      '''SELECT d.id, d.name, COUNT(p.id) AS pin_count FROM drawings d
+         LEFT JOIN pins p ON p.drawing = d.id
+         GROUP BY d.id, d.name ORDER BY d.rowid DESC''',
+    ).get())
+      (
+        drawing: (id: row.read<String>('id'), name: row.read<String>('name')),
+        count: row.read<int>('pin_count'),
+      ),
+  ];
+
   Future<List<Drawing>> drawings() async => [
     for (final r in await customSelect(
       'SELECT id,name FROM drawings ORDER BY rowid DESC',
@@ -114,6 +138,16 @@ class SiteStore extends GeneratedDatabase {
     'INSERT INTO photos VALUES(?,?,?)',
     [photo.id, pin, photo.bytes],
   );
+
+  Future<void> saveWithPhoto(
+    String drawing,
+    Pin pin,
+    String note,
+    Photo photo,
+  ) => transaction(() async {
+    await save(drawing, pin, note);
+    await attach(pin.id, photo);
+  });
 
   Future<void> detach(String id) =>
       customStatement('DELETE FROM photos WHERE id=?', [id]);

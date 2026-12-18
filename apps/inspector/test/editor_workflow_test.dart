@@ -1,0 +1,113 @@
+import 'dart:async';
+
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:inspector_assistant/editor.dart';
+import 'package:inspector_assistant/main.dart';
+import 'package:inspector_assistant/store.dart';
+
+const pin = (id: 'note1', number: 1, page: 2, x: .45, y: .3, note: '');
+
+class EditorStore extends SiteStore {
+  EditorStore() : super(NativeDatabase.memory());
+  Completer<void>? pending;
+  bool refuse = false;
+  final saves = <String>[];
+
+  @override
+  Future<List<Photo>> photos(String pin) async => [];
+  @override
+  Future<void> save(String drawing, Pin pin, String note) async {
+    final waiter = pending;
+    if (waiter != null) await waiter.future;
+    if (refuse) throw StateError('Synthetic device storage failure');
+    saves.add(note);
+  }
+
+  @override
+  Future<List<DrawingEntry>> libraryEntries() async => [];
+}
+
+Widget editing(EditorStore db, {List<String> recent = const []}) => MaterialApp(
+  home: Scaffold(
+    body: NoteEditor(store: db, drawing: 'synthetic', pin: pin, recent: recent),
+  ),
+);
+
+void main() {
+  testWidgets('reports a local save only after SQLite acknowledges it', (
+    tester,
+  ) async {
+    final db = EditorStore();
+    addTearDown(db.close);
+    await tester.pumpWidget(editing(db));
+    await tester.pumpAndSettle();
+    db.pending = Completer<void>();
+    await tester.enterText(find.byType(TextField), 'Surface stain');
+    await tester.enterText(find.byType(TextField), 'Surface stain near window');
+    await tester.pump();
+    expect(find.text('Saving on this device…'), findsOneWidget);
+    expect(find.text('Saved on this device'), findsNothing);
+    db.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Saved on this device'), findsOneWidget);
+    expect(db.saves.last, 'Surface stain near window');
+  });
+
+  testWidgets('shows failed storage clearly and preserves text for retry', (
+    tester,
+  ) async {
+    final db = EditorStore()..refuse = true;
+    addTearDown(db.close);
+    await tester.pumpWidget(editing(db));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Check on return');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Not saved.'), findsOneWidget);
+    expect(find.text('Saved on this device'), findsNothing);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Check on return',
+    );
+    db.refuse = false;
+    await tester.enterText(find.byType(TextField), 'Check on return.');
+    await tester.pumpAndSettle();
+    expect(find.text('Saved on this device'), findsOneWidget);
+  });
+
+  testWidgets('reusing text is optional and does not require a title', (
+    tester,
+  ) async {
+    final db = EditorStore();
+    addTearDown(db.close);
+    await tester.pumpWidget(editing(db, recent: ['Surface stain']));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Surface stain'), findsNothing);
+    await tester.tap(find.text('Reuse a note'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Surface stain'));
+    await tester.pumpAndSettle();
+    expect(db.saves.last, 'Surface stain');
+  });
+
+  testWidgets('small phone and desktop expose import and a real sample entry', (
+    tester,
+  ) async {
+    final db = EditorStore();
+    addTearDown(db.close);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.view.devicePixelRatio = 1;
+    for (final width in [320.0, 768.0, 1440.0]) {
+      tester.view.physicalSize = Size(width, 820);
+      await tester.pumpWidget(InspectorApp(store: db));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Import PDF'), findsOneWidget);
+      expect(find.text('Try a sample drawing'), findsOneWidget);
+      expect(find.textContaining('Local drafts only.'), findsOneWidget);
+    }
+  });
+}

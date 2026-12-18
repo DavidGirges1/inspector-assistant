@@ -1,11 +1,13 @@
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:uuid/uuid.dart';
 
 import 'editor.dart';
+import 'observation_index.dart';
 import 'store.dart';
 
 const ink = Color(0xff122f42);
@@ -53,16 +55,26 @@ class Library extends StatefulWidget {
 }
 
 class _LibraryState extends State<Library> {
-  late Future<List<Drawing>> documents = widget.store.drawings();
+  late Future<List<DrawingEntry>> documents = widget.store.libraryEntries();
   bool busy = false;
 
-  Future<void> open([Drawing? selected]) async {
+  Future<void> open({Drawing? selected, bool sample = false}) async {
     if (busy) return;
     setState(() => busy = true);
     try {
       final Uint8List bytes;
       final Drawing drawing;
-      if (selected == null) {
+      if (selected != null) {
+        drawing = selected;
+        bytes = await widget.store.pdf(drawing.id);
+      } else if (sample) {
+        final asset = await rootBundle.load('assets/training-sheet.pdf');
+        bytes = asset.buffer.asUint8List(
+          asset.offsetInBytes,
+          asset.lengthInBytes,
+        );
+        drawing = await widget.store.openSample(bytes);
+      } else {
         const pdf = XTypeGroup(
           label: 'PDF',
           extensions: ['pdf'],
@@ -76,10 +88,6 @@ class _LibraryState extends State<Library> {
           throw const FormatException();
         }
         drawing = await widget.store.importPdf(f.name, bytes);
-        documents = widget.store.drawings();
-      } else {
-        drawing = selected;
-        bytes = await widget.store.pdf(drawing.id);
       }
       final pins = await widget.store.pins(drawing.id);
       if (!mounted) return;
@@ -98,13 +106,18 @@ class _LibraryState extends State<Library> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Could not open the PDF. Check the file and available storage.',
+              'Could not open this drawing. Check the PDF and available device storage.',
             ),
           ),
         );
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          documents = widget.store.libraryEntries();
+        });
+      }
     }
   }
 
@@ -114,79 +127,136 @@ class _LibraryState extends State<Library> {
       title: const Text('Inspector Assistant'),
       leading: const Icon(Icons.architecture),
     ),
-    body: Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780),
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 36),
-          children: [
-            const Text(
-              'ON THIS DEVICE',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: blue,
-                fontSize: 12,
-                letterSpacing: 1.4,
+    body: SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 800),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
+            children: [
+              Text(
+                'Site inspections',
+                style: Theme.of(context).textTheme.headlineMedium
+                    ?.copyWith(color: ink, fontWeight: FontWeight.bold),
               ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Site inspections',
-              style: TextStyle(
-                fontSize: 30,
-                fontWeight: FontWeight.w700,
-                color: ink,
+              const SizedBox(height: 6),
+              const Text(
+                'Tap a point on a drawing to record what you see. Add photos if you need them.',
               ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Open a plan, elevation or section. Tap the drawing to add a note and photos.',
-            ),
-            const SizedBox(height: 22),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton.icon(
-                onPressed: busy ? null : () => open(),
-                icon: const Icon(Icons.add),
-                label: const Text('Import PDF'),
+              const SizedBox(height: 18),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  FilledButton.icon(
+                    onPressed: busy ? null : () => open(),
+                    icon: const Icon(Icons.upload_file),
+                    label: const Text('Import PDF'),
+                  ),
+                  TextButton.icon(
+                    onPressed: busy ? null : () => open(sample: true),
+                    icon: const Icon(Icons.map_outlined),
+                    label: const Text('Try a sample drawing'),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 24),
-            if (busy) const LinearProgressIndicator(),
-            FutureBuilder(
-              future: documents,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return const Text(
-                    'Local storage unavailable. Check browser permissions or disk space.',
-                  );
-                }
-                if (!snapshot.hasData) return const LinearProgressIndicator();
-                return Column(
-                  children: [
-                    for (final d in snapshot.requireData)
-                      Card(
-                        elevation: 0,
-                        margin: const EdgeInsets.only(bottom: 10),
-                        color: Colors.white,
-                        child: ListTile(
-                          leading: const Icon(Icons.map_outlined, color: blue),
-                          title: Text(d.name),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => open(d),
+              const SizedBox(height: 28),
+              Text(
+                'Your drawings',
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(color: ink, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              if (busy)
+                const LinearProgressIndicator(
+                  semanticsLabel: 'Opening drawing',
+                ),
+              FutureBuilder<List<DrawingEntry>>(
+                future: documents,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Local storage is unavailable. Check browser permissions or disk space.',
                         ),
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () => setState(
+                                  () =>
+                                      documents = widget.store.libraryEntries(),
+                                ),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    );
+                  }
+                  if (!snapshot.hasData) {
+                    return const LinearProgressIndicator(
+                      semanticsLabel: 'Loading local drawings',
+                    );
+                  }
+                  final records = snapshot.requireData;
+                  if (records.isEmpty) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'No drawings yet. Import a sample PDF or try the training drawing above.',
                       ),
-                  ],
-                );
-              },
-            ),
-            const Divider(height: 32),
-            const Text(
-              'Local drafts only. Clearing site or app data removes inspections. Use sample files for development.',
-              style: TextStyle(color: Color(0xff526477)),
-            ),
-          ],
+                    );
+                  }
+                  return Material(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        for (final (index, entry) in records.indexed) ...[
+                          if (index > 0) const Divider(height: 1),
+                          ListTile(
+                            enabled: !busy,
+                            leading: const Icon(
+                              Icons.picture_as_pdf_outlined,
+                              color: blue,
+                            ),
+                            title: Text(
+                              entry.drawing.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              entry.count == 1
+                                  ? '1 observation'
+                                  : '${entry.count} observations',
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => open(selected: entry.drawing),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const Divider(height: 36),
+              const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.phone_android, size: 19, color: Color(0xff526477)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Local drafts only. Use sample files. Clearing this app or browser’s data removes your drawings, notes and photos.',
+                      style: TextStyle(color: Color(0xff425767)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     ),
@@ -211,13 +281,15 @@ class DrawingView extends StatefulWidget {
 
 class _DrawingViewState extends State<DrawingView> {
   late List<Pin> pins = widget.initial;
+  final viewer = PdfViewerController();
   Pin? editing;
+  String? lastSaved;
 
   Future<void> edit(Pin pin) async {
     if (editing != null) return;
     setState(() => editing = pin);
     try {
-      await showModalBottomSheet<void>(
+      final outcome = await showModalBottomSheet<String>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
@@ -236,7 +308,27 @@ class _DrawingViewState extends State<DrawingView> {
         ),
       );
       final latest = await widget.store.pins(widget.drawing.id);
-      if (mounted) setState(() => pins = latest);
+      if (mounted) {
+        setState(() {
+          pins = latest;
+          if (outcome == 'saved') {
+            lastSaved = 'Observation ${pin.number} saved on this device';
+          }
+          if (outcome == 'deleted') {
+            lastSaved = 'Observation ${pin.number} removed';
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not refresh the drawing. Reopen it to check your local notes.',
+            ),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => editing = null);
     }
@@ -258,21 +350,15 @@ class _DrawingViewState extends State<DrawingView> {
                   final selected = await showModalBottomSheet<Pin>(
                     context: context,
                     showDragHandle: true,
-                    builder: (context) => ListView(
-                      children: [
-                        for (final p in pins)
-                          ListTile(
-                            leading: CircleAvatar(child: Text('${p.number}')),
-                            title: Text(
-                              p.note.isEmpty ? 'Photos only' : p.note,
-                            ),
-                            subtitle: Text('Page ${p.page}'),
-                            onTap: () => Navigator.pop(context, p),
-                          ),
-                      ],
-                    ),
+                    isScrollControlled: true,
+                    useSafeArea: true,
+                    builder: (_) => ObservationIndex(pins: pins),
                   );
-                  if (selected != null && mounted) edit(selected);
+                  if (selected == null || !mounted) return;
+                  if (viewer.isReady) {
+                    await viewer.goToPage(pageNumber: selected.page);
+                  }
+                  if (mounted) await edit(selected);
                 },
           icon: const Icon(Icons.list_alt),
           label: Text(pins.length == 1 ? '1 note' : '${pins.length} notes'),
@@ -282,6 +368,7 @@ class _DrawingViewState extends State<DrawingView> {
     body: PdfViewer.data(
       widget.bytes,
       sourceName: widget.drawing.id,
+      controller: viewer,
       params: PdfViewerParams(
         backgroundColor: const Color(0xffdce3ea),
         pageOverlaysBuilder: (context, rect, page) => [
@@ -324,8 +411,8 @@ class _DrawingViewState extends State<DrawingView> {
               draft,
           ].where((p) => p.page == page.pageNumber))
             Positioned(
-              left: p.x * rect.width - 16,
-              top: p.y * rect.height - 16,
+              left: p.x * rect.width - 14,
+              top: p.y * rect.height - 14,
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -352,12 +439,29 @@ class _DrawingViewState extends State<DrawingView> {
         ],
       ),
     ),
-    bottomNavigationBar: const SafeArea(
+    bottomNavigationBar: SafeArea(
+      top: false,
       child: Padding(
-        padding: EdgeInsets.all(14),
-        child: Text(
-          'Tap to add a note  ·  Tap a number to edit',
-          textAlign: TextAlign.center,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+        child: Row(
+          children: [
+            Icon(
+              lastSaved == null
+                  ? Icons.touch_app_outlined
+                  : Icons.check_circle_outline,
+              color: ink,
+              size: 19,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Semantics(
+                liveRegion: lastSaved != null,
+                child: Text(
+                  lastSaved ?? 'Tap the drawing to start an observation.',
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     ),

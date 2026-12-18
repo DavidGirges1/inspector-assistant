@@ -1,0 +1,28 @@
+[Unit]
+Description=Inspector Assistant private static preview
+After=network.target
+ConditionPathExists=/srv/inspector-assistant/current/web/index.html
+
+[Service]
+Type=simple
+DynamicUser=yes
+RuntimeDirectory=inspector-preview
+ExecStartPre=/usr/sbin/nginx -e stderr -t -c /etc/inspector-assistant/nginx.conf -p /run/inspector-preview/
+ExecStart=/usr/sbin/nginx -e stderr -c /etc/inspector-assistant/nginx.conf -p /run/inspector-preview/ -g "daemon off;"
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGQUIT
+TimeoutStopSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+TasksMax=24
+MemoryMax=128M
+CPUQuota=40%
+
+[Install]
+WantedBy=multi-user.target

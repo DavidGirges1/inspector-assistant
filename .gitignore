@@ -1,0 +1,45 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+**/appsettings.Local.json
+**/appsettings.*.local.json
+*.pem
+*.pfx
+*.jks
+*.keystore
+**/key.properties
+**/local.properties
+**/google-services.json
+**/GoogleService-Info.plist
+
+# Site material stays outside source control
+/private/
+/local-data/
+/exports/
+*.pdf
+*.docx
+*.heic
+*.jpeg
+*.jpg
+*.sqlite*
+*.db
+*.db-*
+*.dump
+
+# SDKs, generated files and editors
+.dart_tool/
+.flutter-plugins*
+.packages
+.pub-cache/
+build/
+coverage/
+bin/
+obj/
+TestResults/
+.vs/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.log

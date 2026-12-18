@@ -284,6 +284,36 @@ class _DrawingViewState extends State<DrawingView> {
   final viewer = PdfViewerController();
   Pin? editing;
   String? lastSaved;
+  bool preparing = false;
+
+  Future<void> newPin(int page, double x, double y) async {
+    if (preparing || editing != null) return;
+    preparing = true;
+    try {
+      final number = await widget.store.nextPinNumber(widget.drawing.id);
+      if (!mounted) return;
+      await edit((
+        id: const Uuid().v4(),
+        number: number,
+        page: page,
+        x: x,
+        y: y,
+        note: '',
+      ));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not start a point. Check device storage and try again.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      preparing = false;
+    }
+  }
 
   Future<void> edit(Pin pin) async {
     if (editing != null) return;
@@ -388,17 +418,15 @@ class _DrawingViewState extends State<DrawingView> {
                     nearest = distance;
                   }
                 }
-                edit(
-                  hit ??
-                      (
-                        id: const Uuid().v4(),
-                        number: pins.isEmpty ? 1 : pins.last.number + 1,
-                        page: page.pageNumber,
-                        x: (point.dx / rect.width).clamp(0.0, 1.0),
-                        y: (point.dy / rect.height).clamp(0.0, 1.0),
-                        note: '',
-                      ),
-                );
+                if (hit != null) {
+                  edit(hit);
+                } else {
+                  newPin(
+                    page.pageNumber,
+                    (point.dx / rect.width).clamp(0.0, 1.0),
+                    (point.dy / rect.height).clamp(0.0, 1.0),
+                  );
+                }
                 return true;
               },
               child: const ColoredBox(color: Colors.transparent),

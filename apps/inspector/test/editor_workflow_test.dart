@@ -13,6 +13,7 @@ class EditorStore extends SiteStore {
   EditorStore() : super(NativeDatabase.memory());
   Completer<void>? pending;
   bool refuse = false;
+  String? rejectNote;
   final saves = <String>[];
 
   @override
@@ -21,7 +22,8 @@ class EditorStore extends SiteStore {
   Future<void> save(String drawing, Pin pin, String note) async {
     final waiter = pending;
     if (waiter != null) await waiter.future;
-    if (refuse) throw StateError('Synthetic device storage failure');
+    if (refuse || note == rejectNote)
+      throw StateError('Synthetic device storage failure');
     saves.add(note);
   }
 
@@ -31,7 +33,13 @@ class EditorStore extends SiteStore {
 
 Widget editing(EditorStore db, {List<String> recent = const []}) => MaterialApp(
   home: Scaffold(
-    body: NoteEditor(store: db, drawing: 'synthetic', pin: pin, recent: recent),
+    body: NoteEditor(
+      store: db,
+      drawing: 'synthetic',
+      pin: pin,
+      recent: recent,
+      pickPhoto: (_) async => null,
+    ),
   ),
 );
 
@@ -70,11 +78,65 @@ void main() {
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       'Check on return',
     );
+    await tester.tap(find.text('Add photo'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Not saved.'), findsOneWidget);
+    expect(find.text('Saving on this device…'), findsNothing);
     db.refuse = false;
-    await tester.enterText(find.byType(TextField), 'Check on return.');
+    await tester.tap(find.text('Retry save'));
     await tester.pumpAndSettle();
     expect(find.text('Saved on this device'), findsOneWidget);
   });
+
+  testWidgets(
+    'a committed earlier edit stays recoverable if the latest write fails',
+    (tester) async {
+      final db = EditorStore()
+        ..pending = Completer<void>()
+        ..rejectNote = 'Newest note';
+      addTearDown(db.close);
+      await tester.pumpWidget(editing(db));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'First note');
+      await tester.enterText(find.byType(TextField), 'Newest note');
+      db.pending!.complete();
+      await tester.pumpAndSettle();
+      expect(db.saves, ['First note']);
+      expect(find.byTooltip('Delete observation'), findsOneWidget);
+      expect(find.textContaining('Not saved.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'an empty point is not saved; clearing a saved note requires confirmation',
+    (tester) async {
+      final db = EditorStore();
+      addTearDown(db.close);
+      await tester.pumpWidget(editing(db));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '   ');
+      await tester.pumpAndSettle();
+      expect(db.saves, isEmpty);
+      await tester.enterText(find.byType(TextField), 'Keep this evidence');
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      expect(db.saves, ['Keep this evidence']);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Remove this point and its last saved note?'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Keep'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Keep this evidence',
+      );
+      expect(db.saves, ['Keep this evidence']);
+    },
+  );
 
   testWidgets('reusing text is optional and does not require a title', (
     tester,

@@ -81,10 +81,20 @@ class SiteStore extends GeneratedDatabase {
     return (id: sampleId, name: sampleName);
   }
 
+  // Old versions could leave a pin without a note or photo after interruption.
+  // Hide these rows without deleting them or reusing their stored numbers.
+  static const _hasEvidence =
+      "(length(trim(p.note, char(32,9,10,13))) > 0 OR EXISTS (SELECT 1 FROM photos f WHERE f.pin=p.id))";
+
+  Future<int> nextPinNumber(String drawing) async => (await customSelect(
+    'SELECT COALESCE(MAX(number), 0) + 1 AS next FROM pins WHERE drawing = ?',
+    variables: [Variable(drawing)],
+  ).getSingle()).read<int>('next');
+
   Future<List<DrawingEntry>> libraryEntries() async => [
     for (final row in await customSelect(
       '''SELECT d.id, d.name, COUNT(p.id) AS pin_count FROM drawings d
-         LEFT JOIN pins p ON p.drawing = d.id
+         LEFT JOIN pins p ON p.drawing = d.id AND $_hasEvidence
          GROUP BY d.id, d.name ORDER BY d.rowid DESC''',
     ).get())
       (
@@ -107,7 +117,7 @@ class SiteStore extends GeneratedDatabase {
 
   Future<List<Pin>> pins(String drawing) async => [
     for (final r in await customSelect(
-      'SELECT * FROM pins WHERE drawing = ? ORDER BY number',
+      'SELECT p.* FROM pins p WHERE p.drawing = ? AND $_hasEvidence ORDER BY p.number',
       variables: [Variable(drawing)],
     ).get())
       (
@@ -147,6 +157,16 @@ class SiteStore extends GeneratedDatabase {
   ) => transaction(() async {
     await save(drawing, pin, note);
     await attach(pin.id, photo);
+  });
+
+  Future<void> saveAndDetach(
+    String drawing,
+    Pin pin,
+    String note,
+    String photoId,
+  ) => transaction(() async {
+    await save(drawing, pin, note);
+    await detach(photoId);
   });
 
   Future<void> detach(String id) =>

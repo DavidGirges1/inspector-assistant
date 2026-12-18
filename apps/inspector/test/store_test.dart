@@ -101,4 +101,19 @@ void main() {
     expect((await db.pins(drawing.id)).single.note, '');
     expect(await db.photos(point.id), hasLength(1));
   });
+  test('old blank temporary pins are not findings and their numbers remain reserved', () async {
+    final db = SiteStore(NativeDatabase.memory());
+    addTearDown(db.close);
+    final drawing = await db.importPdf('training.pdf', bytes);
+    await db.save(drawing.id, point, ' \n ');
+    expect(await db.pins(drawing.id), isEmpty);
+    expect((await db.libraryEntries()).single.count, 0);
+    expect(await db.nextPinNumber(drawing.id), 2);
+    await db.saveWithPhoto(drawing.id, point, '', (
+      id: 'evidence',
+      bytes: bytes,
+    ));
+    expect((await db.pins(drawing.id)).single.id, point.id);
+    expect((await db.libraryEntries()).single.count, 1);
+  });
 }

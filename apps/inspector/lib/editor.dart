@@ -12,11 +12,13 @@ class NoteEditor extends StatefulWidget {
     required this.drawing,
     required this.pin,
     required this.recent,
+    this.pickPhoto,
   });
   final SiteStore store;
   final String drawing;
   final Pin pin;
   final List<String> recent;
+  final Future<XFile?> Function(ImageSource)? pickPhoto;
 
   @override
   State<NoteEditor> createState() => _NoteEditorState();
@@ -29,7 +31,9 @@ class _NoteEditorState extends State<NoteEditor> {
   int revision = 0, persistedRevision = 0;
   bool busy = true, failed = false, showRecent = false;
   late bool hasSaved = widget.pin.note.isNotEmpty;
-  String? error;
+  late String lastDurableNote = widget.pin.note;
+  bool saveFailed = false;
+  String? actionError;
 
   @override
   void initState() {
@@ -57,24 +61,25 @@ class _NoteEditorState extends State<NoteEditor> {
 
   Future<void> save(String note) {
     final current = ++revision;
-    setState(() => error = null);
-    // Serialize edits. Only the latest acknowledged write can say "saved".
+    setState(() {
+      saveFailed = false;
+      actionError = null;
+    });
+    // An empty editor is not evidence. Keep the last durable note until
+    // the engineer confirms removal, even if the app is killed right now.
+    if (note.trim().isEmpty && photos.isEmpty) return writes;
     writes = writes.then((_) async {
       try {
         await widget.store.save(widget.drawing, widget.pin, note);
-        if (mounted && revision == current) {
-          setState(() {
-            hasSaved = true;
-            persistedRevision = current;
-            error = null;
-          });
-        }
+        if (!mounted) return;
+        setState(() {
+          hasSaved = true;
+          lastDurableNote = note;
+          persistedRevision = current;
+          if (revision == current) saveFailed = false;
+        });
       } catch (_) {
-        if (mounted && revision == current) {
-          setState(
-            () => error = 'Not saved. Check device storage, then retry.',
-          );
-        }
+        if (mounted && revision == current) setState(() => saveFailed = true);
       }
     });
     return writes;
@@ -84,23 +89,32 @@ class _NoteEditorState extends State<NoteEditor> {
     if (busy) return;
     setState(() {
       busy = true;
-      error = null;
+      actionError = null;
     });
     try {
       await change();
     } catch (_) {
-      error =
+      actionError =
           'Change not saved. Check permissions and device storage, then retry.';
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
+  void savedWithPhotoChange() {
+    hasSaved = true;
+    lastDurableNote = text.text;
+    persistedRevision = revision;
+    saveFailed = false;
+  }
+
   Future<void> attach(ImageSource source) => action(() async {
-    final file = await ImagePicker().pickImage(
-      source: source,
-      requestFullMetadata: false,
-    );
+    final file =
+        await (widget.pickPhoto?.call(source) ??
+            ImagePicker().pickImage(
+              source: source,
+              requestFullMetadata: false,
+            ));
     if (file == null || !mounted) return;
     final photo = (id: const Uuid().v4(), bytes: await file.readAsBytes());
     await writes;
@@ -112,21 +126,64 @@ class _NoteEditorState extends State<NoteEditor> {
     );
     if (!mounted) return;
     photos.add(photo);
-    hasSaved = true;
-    persistedRevision = revision;
-    error = null;
+    savedWithPhotoChange();
   });
+
+  Future<void> removePhoto(Photo photo, int number) async {
+    final lastEvidence = photos.length == 1 && text.text.trim().isEmpty;
+    final question = lastEvidence
+        ? 'Remove the only photo and its empty observation?'
+        : 'Remove photo $number from this point?';
+    if (!await confirm(question, 'Remove') || !mounted) return;
+    if (lastEvidence) {
+      await finish(delete: true);
+    } else {
+      await action(() async {
+        await writes;
+        await widget.store.saveAndDetach(
+          widget.drawing,
+          widget.pin,
+          text.text,
+          photo.id,
+        );
+        if (!mounted) return;
+        photos.remove(photo);
+        savedWithPhotoChange();
+      });
+    }
+  }
 
   Future<void> finish({bool delete = false}) => action(() async {
     await writes;
+    if (!mounted) return;
     final blank = text.text.trim().isEmpty && photos.isEmpty;
     if (delete || blank) {
+      if (!hasSaved) {
+        Navigator.pop(context, 'discarded');
+        return;
+      }
+      if (!delete &&
+          !await confirm(
+            'Remove this point and its last saved note?',
+            'Remove',
+          )) {
+        if (!mounted) return;
+        text.value = TextEditingValue(
+          text: lastDurableNote,
+          selection: TextSelection.collapsed(offset: lastDurableNote.length),
+        );
+        revision = persistedRevision;
+        saveFailed = false;
+        return;
+      }
       await widget.store.remove(widget.pin.id);
-      if (mounted) Navigator.pop(context, hasSaved ? 'deleted' : 'discarded');
+      if (mounted) Navigator.pop(context, 'deleted');
       return;
     }
-    await save(text.text.trim());
-    if (mounted && error == null) Navigator.pop(context, 'saved');
+    if (!hasSaved || lastDurableNote != text.text.trim() || saveFailed) {
+      await save(text.text.trim());
+    }
+    if (mounted && !saveFailed) Navigator.pop(context, 'saved');
   });
 
   Future<bool> confirm(String question, String verb) async =>
@@ -172,14 +229,20 @@ class _NoteEditorState extends State<NoteEditor> {
       TargetPlatform.iOS,
       TargetPlatform.android,
     ].contains(defaultTargetPlatform);
-    final saving = revision != persistedRevision;
-    final status = error != null
-        ? error!
-        : saving
-        ? 'Saving on this device…'
-        : hasSaved
-        ? 'Saved on this device'
-        : 'Only stored on this device';
+    final blank = text.text.trim().isEmpty && photos.isEmpty;
+    final saving = revision != persistedRevision && !blank;
+    final error =
+        actionError ??
+        (saveFailed ? 'Not saved. Check device storage, then retry.' : null);
+    final status =
+        error ??
+        (saving
+            ? 'Saving on this device…'
+            : blank && hasSaved
+            ? 'Your last saved note is kept until you finish.'
+            : hasSaved
+            ? 'Saved on this device'
+            : 'Only stored on this device');
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -279,6 +342,11 @@ class _NoteEditorState extends State<NoteEditor> {
                       ),
                     ),
                   ),
+                  if (saveFailed)
+                    TextButton(
+                      onPressed: busy ? null : () => save(text.text),
+                      child: const Text('Retry save'),
+                    ),
                 ],
               ),
             ),
@@ -365,18 +433,7 @@ class _NoteEditorState extends State<NoteEditor> {
                               icon: const Icon(Icons.close, size: 16),
                               onPressed: busy
                                   ? null
-                                  : () async {
-                                      if (await confirm(
-                                            'Remove photo ${i + 1} from this point?',
-                                            'Remove',
-                                          ) &&
-                                          mounted) {
-                                        await action(() async {
-                                          await widget.store.detach(photo.id);
-                                          photos.remove(photo);
-                                        });
-                                      }
-                                    },
+                                  : () => removePhoto(photo, i + 1),
                             ),
                           ),
                         ],

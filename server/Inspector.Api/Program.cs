@@ -1,3 +1,4 @@
+using Inspector.Api;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -5,6 +6,7 @@ var database = builder.Configuration.GetConnectionString("Inspector");
 if (!string.IsNullOrWhiteSpace(database))
     builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 
+var workspace = WorkspaceAccess.Configure(builder);
 var app = builder.Build();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "live" }));
@@ -16,15 +18,35 @@ app.MapGet("/health/ready", async (IServiceProvider services, CancellationToken 
 
     try
     {
-        await using var command = source.CreateCommand("SELECT 1 FROM observations LIMIT 0");
+        // Catalog lookup proves migration 001 exists without granting access to inspections.
+        await using var command = source.CreateCommand("SELECT to_regclass('public.observations') IS NOT NULL");
         command.CommandTimeout = 3;
-        await command.ExecuteNonQueryAsync(token);
-        return Results.Ok(new { status = "ready" });
+        return await command.ExecuteScalarAsync(token) is true
+            ? Results.Ok(new { status = "ready" })
+            : Results.StatusCode(503);
     }
     catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
     {
         return Results.StatusCode(503);
     }
 });
+
+if (workspace)
+{
+    await WorkspaceAccess.RequireRestrictedDatabaseRole(app.Services.GetRequiredService<NpgsqlDataSource>());
+    app.Use(async (http, next) =>
+    {
+        if (http.Request.Path.StartsWithSegments("/api/companies"))
+        {
+            http.Response.Headers.CacheControl = "private, no-store";
+            var limit = http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+            if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = 8192;
+        }
+        await next();
+    });
+    app.UseAuthentication();
+    app.UseAuthorization();
+    ProjectEndpoints.Map(app);
+}
 
 app.Run();

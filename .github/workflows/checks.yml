@@ -1,0 +1,45 @@
+name: Development checks
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build API
+        run: |
+          dotnet restore --locked-mode
+          dotnet build --no-restore -c Release
+      - name: Check local stack and schema
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          trap 'docker compose down -v' EXIT
+          docker compose up --build -d --wait --wait-timeout 100
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:5267/health/ready
+          docker compose exec -T db psql -U inspector -d inspector -v ON_ERROR_STOP=1 < tests/constraints.sql
+      - name: Install Flutter SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.3-stable.tar.xz -o flutter.tar.xz
+          echo '2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce  flutter.tar.xz' | sha256sum --check -
+          tar xf flutter.tar.xz
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Check Flutter client
+        working-directory: apps/inspector
+        run: |
+          flutter pub get --enforce-lockfile
+          dart tool/prepare_web.dart
+          dart format --output=none --set-exit-if-changed lib tool test
+          flutter analyze --no-pub
+          flutter test --no-pub
+          flutter build web --no-pub --no-web-resources-cdn --no-wasm-dry-run

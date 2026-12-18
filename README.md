@@ -11,7 +11,7 @@ Install Flutter 3.50.3 (Dart 3.14.3) and Chrome. From the repository root run th
 ```sh
 cd apps/inspector
 flutter pub get
-dart run tool/prepare_web.dart
+dart tool/prepare_web.dart
 flutter run -d chrome --web-port=7357
 ```
 
@@ -46,6 +46,8 @@ PostgreSQL 17 initializes the schema on first creation of the named volume. Exis
 
 ## Checks
 
+Run **Development checks** manually under GitHub Actions to check the API, Compose stack and Flutter web build. Pushes do not start paid runners automatically.
+
 From the root, use the .NET 10 SDK.
 
 ```sh
@@ -53,11 +55,11 @@ dotnet restore --locked-mode
 dotnet build -c Release --no-restore
 cd apps/inspector
 flutter pub get --enforce-lockfile
-dart run tool/prepare_web.dart
+dart tool/prepare_web.dart
 dart format --output=none --set-exit-if-changed lib tool test
 flutter analyze --no-pub
 flutter test --no-pub
-flutter build web --no-pub --no-web-resources-cdn
+flutter build web --no-pub --no-web-resources-cdn --no-wasm-dry-run
 ```
 
 ## Where to work

@@ -10,6 +10,8 @@ flutter build web --no-web-resources-cdn --no-wasm-dry-run
 python3 tool/seal_web.py build/web
 ```
 
+The sealer locates the pinned SDK through `FLUTTER_ROOT` or the `flutter` executable on `PATH`. It bundles the SDK’s licensed Roboto regular and bold fonts so English UI text does not require a Google Fonts request. Other scripts or missing glyphs may still require the platform’s usual fallback fonts. This is not a claim of offline coverage for every script.
+
 Serve that exact directory on one dedicated HTTPS origin (loopback is fine for local testing). Keep the origin stable between releases: local drafts belong to this browser profile and origin. Serve the worker and bootstrap without long-lived HTTP caching, with the correct JavaScript and WebAssembly types. Activate releases atomically and keep a rollback copy. Unsealed development builds do not register the Inspector worker.
 
 A first online visit must finish installing the static assets before a disconnected browser can launch the app. The worker caches only the generated allowlist of app code, icons, bundled fonts, rendering files and local database engine. It does not cache PDF uploads, photos, API responses, query-string URLs or cross-origin requests. Notes and private files remain in the app's local database, not in the asset cache. Clearing browser data, storage eviction, an unavailable renderer resource, or using a different browser/profile may still prevent recovery; this is not a backup. Do not report cold-offline readiness on a device until tested on that device. Use synthetic files during the pilot.

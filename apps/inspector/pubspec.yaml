@@ -1,0 +1,24 @@
+name: inspector_assistant
+description: Offline structural inspections and drawing-based site notes.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: ^3.14.0
+  flutter: '>=3.50.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.14.0
+  drift: ^2.36.0
+  drift_flutter: ^0.3.1
+  file_selector: ^1.1.0
+  image_picker: ^1.2.4
+  pdfrx: ^3.7.1
+  uuid: ^4.5.1
+  crypto: ^3.0.7
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true

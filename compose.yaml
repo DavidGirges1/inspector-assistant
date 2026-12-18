@@ -1,0 +1,27 @@
+name: inspector-assistant
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: inspector
+      POSTGRES_USER: inspector
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - inspector_pg:/var/lib/postgresql/data
+      - ./database:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inspector -d inspector"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    build: ./server/Inspector.Api
+    environment:
+      ConnectionStrings__Inspector: "Host=db;Database=inspector;Username=inspector;Password=${POSTGRES_PASSWORD};Timeout=3"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5267:8080"
+volumes:
+  inspector_pg:

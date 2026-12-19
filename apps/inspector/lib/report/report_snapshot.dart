@@ -9,6 +9,7 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../store.dart';
 import 'report_data.dart';
+import 'report_photo.dart';
 
 const _sourceLimit = 128 * 1024 * 1024;
 const _outputImageLimit = 64 * 1024 * 1024;
@@ -24,6 +25,7 @@ Future<ReportRaster> _photo(Uint8List bytes, int pinNumber) async {
       // Flutter web cannot read dimensions from an encoded ImageDescriptor.
       // Read the image header before decoding pixels so the size limit still applies.
       final int width, height;
+      img.JpegInfo? jpeg;
       if (kIsWeb) {
         final header = img.findDecoderForData(bytes)?.startDecode(bytes);
         if (header == null) {
@@ -31,6 +33,7 @@ Future<ReportRaster> _photo(Uint8List bytes, int pinNumber) async {
             'The photo on pin $pinNumber could not be read. Use a JPEG, PNG or WebP photo.',
           );
         }
+        if (header is img.JpegInfo) jpeg = header;
         width = header.width;
         height = header.height;
       } else {
@@ -41,6 +44,10 @@ Future<ReportRaster> _photo(Uint8List bytes, int pinNumber) async {
         throw FormatException(
           'A photo on pin $pinNumber is too large to export.',
         );
+      }
+      if (jpeg != null) {
+        final oriented = orientedReportJpeg(bytes, jpeg, pinNumber);
+        if (oriented != null) return oriented;
       }
       final scale = math.min(1.0, 1200 / math.max(width, height));
       final codec = await descriptor.instantiateCodec(

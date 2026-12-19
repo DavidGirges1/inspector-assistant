@@ -4,6 +4,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:pdfrx/pdfrx.dart';
 import 'package:inspector_assistant/report/report_data.dart';
 import 'package:inspector_assistant/report/report_pdf.dart';
 import 'package:inspector_assistant/report/report_word.dart';
@@ -81,6 +82,66 @@ void main() {
       expect(photoLabel(7, 26), 'Photo 7AA');
     },
   );
+  test('A photo caption stays on the page with its picture', () async {
+    await pdfrxFlutterInitialize();
+    final font = await rootBundle.load('assets/report/DejaVuSans.ttf');
+    final paged = ReportSnapshot(
+      'Sheet.pdf',
+      DateTime.utc(2026),
+      [ReportSheet(1, sheet)],
+      [
+        ReportFinding(
+          1,
+          1,
+          .5,
+          .5,
+          'Joint condition at the marked point.',
+          crop,
+          [first, second, tile(255, 0, 255)],
+        ),
+      ],
+    );
+
+    for (final paper in ReportPaper.values) {
+      final file = await PdfDocument.openData(
+        await writeReportPdf(paged, paper, font),
+      );
+      try {
+        final captions = <int>[], pictures = <int>[];
+        for (final page in file.pages) {
+          if ((await page.loadText())?.fullText.contains('Photo 1C') ?? false) {
+            captions.add(page.pageNumber);
+          }
+          // Only the third photo is magenta. Check the rendered page, not PDF metadata.
+          final rendered = await page.render(
+            width: 240,
+            height: 320,
+            fullWidth: 240,
+            fullHeight: 320,
+          );
+          expect(rendered, isNotNull);
+          try {
+            final pixels = rendered!.pixels;
+            var magenta = 0;
+            for (var i = 0; i < pixels.length; i += 4) {
+              if (pixels[i] > 220 &&
+                  pixels[i + 1] < 40 &&
+                  pixels[i + 2] > 220) {
+                magenta++;
+              }
+            }
+            if (magenta > 50) pictures.add(page.pageNumber);
+          } finally {
+            rendered?.dispose();
+          }
+        }
+        expect(captions, hasLength(1), reason: paper.name);
+        expect(pictures, equals(captions), reason: paper.name);
+      } finally {
+        await file.dispose();
+      }
+    }
+  });
   test('Canonical note bytes with illegal XML characters fail rather than disappear', () {
     final bad = ReportSnapshot(
       'drawing.pdf',

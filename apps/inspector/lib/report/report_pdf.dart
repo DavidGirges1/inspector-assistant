@@ -175,14 +175,16 @@ Future<Uint8List> writeReportPdf(
             ],
           ),
           for (var i = 0; i < pin.photos.length; i++)
-            pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.SizedBox(height: 10),
-                pw.Text(photoLabel(pin.number, i), style: style(10)),
-                pw.SizedBox(height: 4),
-                illustration(pin.photos[i], 195),
-              ],
+            pw.Inseparable(
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.SizedBox(height: 10),
+                  pw.Text(photoLabel(pin.number, i), style: style(10)),
+                  pw.SizedBox(height: 4),
+                  illustration(pin.photos[i], 195),
+                ],
+              ),
             ),
         ],
       ),

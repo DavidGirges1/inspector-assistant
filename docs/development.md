@@ -38,6 +38,10 @@ Baseline reported by the engineer is 60–90 minutes on site plus 15–30 minute
 4. After export is implemented, aim for under three minutes from reviewed draft to both outputs. Have the contractor locate five findings in the PDF and printout without coaching.
 5. Record platform, time, errors and exact friction. Decide whether to expand the pilot based on actual time saved and repeat usage.
 
+### Synthetic capacity result
+
+A private 100-observation, 227-photo run produced a 135-page PDF in 420 seconds on cloud desktop Chromium. It preserved all photo-to-pin mappings but initially split 29 captions from their images. The fixed A4 and Letter serializers retained all mappings and kept captions with their photos, and a separate small mobile-width browser smoke passed both exports and a cold offline reopen. The 128 MiB source and 64 MiB processed-image limits each rejected their oversized synthetic case without changing the draft. The three-minute target, physical-device behavior, and 300-photo pilot check remain unverified. Preserve originals; don’t simply raise the limits or rely on reports as backups.
+
 ## Decisions to validate with the engineer
 
 - Should general site photos have their own gallery? What needs to appear in the report?

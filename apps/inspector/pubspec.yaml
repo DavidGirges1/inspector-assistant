@@ -16,9 +16,17 @@ dependencies:
   pdfrx: ^3.7.1
   uuid: ^4.5.1
   crypto: ^3.0.7
+  archive: ^4.7.1
+  image: ^4.13.1
+  pdf: 3.13.1
+  file_saver: 0.7.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
 flutter:
   uses-material-design: true
+  assets:
+    - assets/training-sheet.pdf
+    - assets/report/DejaVuSans.ttf
+    - assets/report/FONT-LICENSE.txt

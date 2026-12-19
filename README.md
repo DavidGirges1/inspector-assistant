@@ -2,7 +2,7 @@
 
 An offline-first inspection tool for structural engineers. Pick a location on a drawing, write the observation, then attach photos. The pin number connects the notes and evidence. There is no title field.
 
-**Development status** — local prototype. Use synthetic files. No accounts, cloud backup, collaboration or report export yet. The Flutter app works independently of the API.
+**Development status** — private web preview candidate. Use synthetic files only. The app captures observations and exports draft PDF and editable Word reports without an account. The optional workspace API is not connected to the Flutter client; there is no team sync or cloud backup.
 
 ## Try it on the web
 
@@ -20,9 +20,9 @@ The setup script downloads a checksum-verified SQLite WebAssembly module and bui
 1. Import a test PDF with several pages. Each import starts a separate draft.
 2. Tap a point. Type a note or reuse one from this inspection. Attach one or more sample photos and choose **Done**.
 3. Zoom and scroll. Tap the pin or use the notes list to edit it. Reload the page and reopen the same draft.
-4. Check the photos and text against the original point. Clearing browser storage or app data removes the drafts.
+4. Open **Export report** after a save. Prepare the report and save the PDF or editable Word document. Check the notes and photos against their numbered points. Report exports are not restorable draft backups.
 
-The app uses Drift and SQLite on-device. The web build supports local edits after loading. Offline browser startup, multi-tab editing and recovery from storage eviction remain unverified.
+The app uses Drift and SQLite on-device. The sealed release can reopen in a tested browser profile after one online visit and completed shell cache. The development server does not install that cache. Drafts remain tied to the device or browser profile and origin; clearing app/site data removes them. Multi-tab editing, recovery from storage eviction, and native field use remain unverified. See the [private preview runbook](ops/contabo-preview/README.md).
 
 ## Run a native target
 
@@ -42,7 +42,7 @@ docker compose down
 
 In PowerShell use `curl.exe` and replace the SQL command with `Get-Content -Raw tests/constraints.sql | docker compose exec -T db psql -U inspector -d inspector -v ON_ERROR_STOP=1`.
 
-PostgreSQL 17 initializes the schema on first creation of the named volume. Existing volumes retain their data. Apply subsequent migration scripts explicitly. Only the API is published, on loopback. The API currently exposes liveness and database readiness. Readiness returns 503 without a configured database and initial schema.
+PostgreSQL 17 initializes the schema on first creation of the named volume. Existing volumes retain their data. Apply subsequent migration scripts explicitly. Only the API is published, on loopback. By default the API exposes only liveness and readiness. Readiness returns 503 without a configured database and initial schema. The [opt-in workspace endpoints](server/WorkspaceTests/README.md) require a verified issuer and current database membership; they are not enabled for this preview.
 
 ## Checks
 

@@ -16,6 +16,13 @@ ROOT_ASSETS = {
     "flutter_bootstrap.js", "flutter.js", "main.dart.js",
     "sqlite3.wasm", "drift_worker.js",
 }
+# Pin the SDK fallback font and app-owned report/sample files, never user drawings or photos.
+BUNDLED = {
+    "assets/fonts/fallback/Roboto-Regular.ttf": "79e851404657dac2106b3d22ad256d47824a9a5765458edb72c9102a45816d95",
+    "assets/assets/training-sheet.pdf": "dbc2215a1e1e5a7c0f8a3378ba7bc8837c518f476dfc4cb56a2dc2ce0fddc063",
+    "assets/assets/report/DejaVuSans.ttf": "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e",
+    "assets/assets/report/FONT-LICENSE.txt": "63d3ba759d12804c5b31a9d5940d855c1820d1f5999e6b0872eb1c7ff045fbc9",
+}
 REQUIRED = {"index.html", "flutter_bootstrap.js", "main.dart.js", "sqlite3.wasm", "drift_worker.js"}
 # Only known app code, Flutter rendering assets and bundled PDF renderer files.
 ASSET = re.compile(
@@ -77,13 +84,21 @@ def seal(root):
     total = 0
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
-        if not path.is_file() or not (rel in ROOT_ASSETS or ASSET.fullmatch(rel)):
+        if not path.is_file() or not (rel in ROOT_ASSETS or rel in BUNDLED or ASSET.fullmatch(rel)):
             continue
         data = sealed_bootstrap if path == bootstrap else path.read_bytes()
+        if rel in BUNDLED and hashlib.sha256(data).hexdigest() != BUNDLED[rel]:
+            raise ValueError("unexpected bundled sample/report asset: " + rel)
         if not data:
             raise ValueError("empty static asset: " + rel)
         files[rel] = "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
         total += len(data)
+    # A cached manifest alone is not enough: every referenced font must be in the shell.
+    font_manifest = json.loads((root / "assets/FontManifest.json").read_text())
+    fonts = {"assets/" + font["asset"] for family in font_manifest for font in family["fonts"]}
+    missing_fonts = fonts.difference(files)
+    if missing_fonts:
+        raise ValueError("font manifest references unsealed assets: " + ", ".join(sorted(missing_fonts)))
     encoded = json.dumps(files, sort_keys=True, separators=(",", ":"))
     template = (HERE / "offline" / "worker.js").read_text()
     version = hashlib.sha256((encoded + template).encode()).hexdigest()

@@ -1,0 +1,83 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 720 540] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 720 540] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Length 745 >>
+stream
+0.12 0.21 0.26 rg
+BT /F1 22 Tf 44 495 Td (Training drawing) Tj ET
+BT /F1 11 Tf 44 471 Td (Two-page synthetic sheet for practising field observations. Not to scale.) Tj ET
+0.16 0.28 0.36 RG 3 w
+68 132 575 285 re S
+68 314 m 362 314 l S
+402 314 m 643 314 l S
+305 132 m 305 256 l S
+305 288 m 305 314 l S
+442 314 m 442 417 l S
+1 w 0.62 0.69 0.73 RG
+80 144 551 261 re S
+0.13 0.30 0.51 rg
+BT /F1 14 Tf 156 360 Td (Workshop) Tj ET
+BT /F1 14 Tf 498 360 Td (Storage) Tj ET
+BT /F1 14 Tf 146 217 Td (Office) Tj ET
+BT /F1 14 Tf 438 217 Td (Hall) Tj ET
+0.22 0.33 0.38 rg
+BT /F1 10 Tf 68 102 Td (GROUND FLOOR / PLAN) Tj ET
+BT /F1 11 Tf 68 74 Td (Practice: tap beside a doorway, write a note, and choose Done.) Tj ET
+BT /F1 10 Tf 555 35 Td (SHEET 1 OF 2) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Length 645 >>
+stream
+0.12 0.21 0.26 rg
+BT /F1 22 Tf 44 495 Td (Training drawing) Tj ET
+BT /F1 11 Tf 44 471 Td (South elevation. Practice page-specific locations on a second sheet.) Tj ET
+0.16 0.28 0.36 RG 3 w
+60 160 m 660 160 l S
+85 160 550 216 re S
+75 376 m 645 376 l S
+85 267 m 635 267 l S
+2 w
+118 292 92 53 re S
+248 292 92 53 re S
+378 292 92 53 re S
+508 292 92 53 re S
+118 187 92 53 re S
+248 160 60 80 re S
+378 187 92 53 re S
+508 187 92 53 re S
+0.22 0.33 0.38 rg
+BT /F1 10 Tf 68 102 Td (SOUTH / ELEVATION) Tj ET
+BT /F1 11 Tf 68 74 Td (Practice: add another point near a window. Page numbers stay with each note.) Tj ET
+BT /F1 10 Tf 555 35 Td (SHEET 2 OF 2) Tj ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000247 00000 n 
+0000000373 00000 n 
+0000000443 00000 n 
+0000001238 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1933
+%%EOF

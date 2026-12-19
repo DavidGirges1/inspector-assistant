@@ -69,4 +69,75 @@ void main() {
     );
     expect(await db.pins(a.id), isEmpty);
   });
+
+  test(
+    'training drawing reopens its own pins without colliding with imports',
+    () async {
+      final db = SiteStore(NativeDatabase.memory());
+      addTearDown(db.close);
+      final a = await db.openSample(bytes);
+      final imported = await db.importPdf(SiteStore.sampleName, bytes);
+      await db.save(a.id, point, 'Window');
+      expect(await db.openSample(Uint8List.fromList([9, 9, 9])), a);
+      expect(await db.pdf(a.id), bytes);
+      expect((await db.libraryEntries()).map((e) => (e.drawing.id, e.count)), [
+        (imported.id, 0),
+        (a.id, 1),
+      ]);
+    },
+  );
+
+  test('an attached photo and its text commit or roll back together', () async {
+    final db = SiteStore(NativeDatabase.memory());
+    addTearDown(db.close);
+    final drawing = await db.importPdf('sample.pdf', bytes);
+    final photo = (id: 'photo-1', bytes: bytes);
+    await db.saveWithPhoto(drawing.id, point, '', photo);
+    expect((await db.pins(drawing.id)).single.note, '');
+    expect((await db.photos(point.id)).single.bytes, bytes);
+    await expectLater(
+      db.saveWithPhoto(drawing.id, point, 'Uncommitted', photo),
+      throwsA(anything),
+    );
+    expect((await db.pins(drawing.id)).single.note, '');
+    expect(await db.photos(point.id), hasLength(1));
+  });
+  test('old blank temporary pins are not findings and their numbers remain reserved', () async {
+    final db = SiteStore(NativeDatabase.memory());
+    addTearDown(db.close);
+    final drawing = await db.importPdf('training.pdf', bytes);
+    await db.save(drawing.id, point, ' \n ');
+    expect(await db.pins(drawing.id), isEmpty);
+    expect((await db.libraryEntries()).single.count, 0);
+    expect(await db.nextPinNumber(drawing.id), 2);
+    await db.saveWithPhoto(drawing.id, point, '', (
+      id: 'evidence',
+      bytes: bytes,
+    ));
+    expect((await db.pins(drawing.id)).single.id, point.id);
+    expect((await db.libraryEntries()).single.count, 1);
+  });
+  test('a removed or unrelated photo cannot alter another point', () async {
+    final db = SiteStore(NativeDatabase.memory());
+    addTearDown(db.close);
+    final drawing = await db.importPdf('field.pdf', bytes);
+    final other = (id: 'other', number: 2, page: 2, x: .5, y: .6, note: '');
+    await db.saveWithPhoto(drawing.id, point, 'Original', (
+      id: 'first',
+      bytes: bytes,
+    ));
+    await db.saveWithPhoto(drawing.id, other, 'Second', (
+      id: 'second',
+      bytes: bytes,
+    ));
+    await expectLater(
+      db.saveAndDetach(drawing.id, point, 'Uncommitted', 'second'),
+      throwsStateError,
+    );
+    expect((await db.pins(drawing.id)).first.note, 'Original');
+    expect((await db.photos(other.id)).single.id, 'second');
+    await db.saveAndDetach(drawing.id, point, 'Edited', 'first');
+    expect((await db.pins(drawing.id)).first.note, 'Edited');
+    expect(await db.photos(point.id), isEmpty);
+  });
 }

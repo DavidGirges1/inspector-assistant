@@ -48,6 +48,11 @@ def fixture(root, marker):
     for file in ("sqlite3.wasm", "drift_worker.js", "private.pdf", "photo.jpg", "api/visits", "assets/uploads/note.pdf"):
         (root / file).parent.mkdir(parents=True, exist_ok=True)
         (root / file).write_bytes(b"synthetic fixture bytes")
+    for asset in ("training-sheet.pdf", "report/DejaVuSans.ttf", "report/FONT-LICENSE.txt"):
+        dest = root / "assets" / "assets" / asset
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(TOOL.parent / "assets" / asset, dest)
+    (root / "assets/assets/field.pdf").write_bytes(b"private synthetic drawing")
     manifest = root / "assets/FontManifest.json"
     manifest.write_text('[{"family":"Roboto","fonts":[]}]')  # fixture has no render engine
     return seal(root)
@@ -61,6 +66,17 @@ def run():
         (webroot / "observer.html").write_text("Outside the application scope")
         profile = Path(tmp) / "profile"
         dist = fixture(root, "A")
+        manifest = root / "assets/FontManifest.json"
+        valid_fonts = manifest.read_text()
+        manifest.write_text('[{"family":"Roboto","fonts":[{"asset":"fonts/unsealed/other.ttf"}]}]')
+        try:
+            seal(root)
+        except ValueError as exc:
+            assert "font manifest references unsealed assets" in str(exc)
+        else:
+            raise AssertionError("release accepted a font that would disappear offline")
+        manifest.write_text(valid_fonts)
+        print("PASS: release rejects a visible font unavailable to offline browsers", flush=True)
         assert dist == seal(root)  # Re-sealing is deterministic.
         http = serve(webroot)
         port = http.server_port
@@ -74,13 +90,14 @@ def run():
             assert page.locator("#result").inner_text() == "A"
             cached = page.evaluate("""async () => {
               const other = await caches.open('other-app-kept'); await other.put('/keep', new Response('ok'));
-              for (const path of ['private.pdf','photo.jpg','api/visits','assets/uploads/note.pdf','index.html?x=1']) {
+              for (const path of ['private.pdf','photo.jpg','api/visits','assets/uploads/note.pdf','assets/assets/field.pdf','index.html?x=1']) {
                 const r=await fetch(path); if (!r.ok) throw Error('fixture route');
               }
               const own = (await caches.keys()).filter(k=>k.startsWith('inspector-shell:'));
               return Promise.all((await (await caches.open(own[0])).keys()).map(r=>new URL(r.url).pathname.replace('/field','')));
             }""")
-            assert sorted(cached) == sorted(["/index.html","/main.dart.js","/drift_worker.js","/sqlite3.wasm","/flutter_bootstrap.js","/assets/FontManifest.json"])
+            assert sorted(cached) == sorted(["/index.html","/main.dart.js","/drift_worker.js","/sqlite3.wasm","/flutter_bootstrap.js","/assets/FontManifest.json",
+                "/assets/assets/training-sheet.pdf","/assets/assets/report/DejaVuSans.ttf","/assets/assets/report/FONT-LICENSE.txt"])
             print("PASS: installed release and exact static cache only", flush=True)
             stop(http)
             http = None

@@ -7,6 +7,10 @@ if (!string.IsNullOrWhiteSpace(database))
     builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 
 var workspace = WorkspaceAccess.Configure(builder);
+var visits = builder.Configuration.GetValue<bool>("WorkspaceAuth:VisitsEnabled");
+if (visits && !workspace) throw new InvalidOperationException("Field visit access requires workspace authentication.");
+var pins = builder.Configuration.GetValue<bool>("WorkspaceAuth:PinsEnabled");
+if (pins && !visits) throw new InvalidOperationException("Pin capture requires the private field workspace.");
 var app = builder.Build();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "live" }));
@@ -33,20 +37,23 @@ app.MapGet("/health/ready", async (IServiceProvider services, CancellationToken 
 
 if (workspace)
 {
-    await WorkspaceAccess.RequireRestrictedDatabaseRole(app.Services.GetRequiredService<NpgsqlDataSource>());
+    await WorkspaceAccess.RequireRestrictedDatabaseRole(app.Services.GetRequiredService<NpgsqlDataSource>(), visits, pins);
     app.Use(async (http, next) =>
     {
         if (http.Request.Path.StartsWithSegments("/api/companies"))
         {
             http.Response.Headers.CacheControl = "private, no-store";
             var limit = http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
-            if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = 8192;
+            if (limit is { IsReadOnly: false })
+                limit.MaxRequestBodySize = http.GetEndpoint()?.Metadata.GetMetadata<PinEndpoints.PinBody>() is not null ? 131072 : 8192;
         }
         await next();
     });
     app.UseAuthentication();
     app.UseAuthorization();
     ProjectEndpoints.Map(app);
+    if (visits) FieldEndpoints.Map(app);
+    if (pins) PinEndpoints.Map(app);
 }
 
 app.Run();

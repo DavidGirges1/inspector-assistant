@@ -29,7 +29,7 @@ class _NoteEditorState extends State<NoteEditor> {
   final photos = <Photo>[];
   Future<void> writes = Future.value();
   int revision = 0, persistedRevision = 0;
-  bool busy = true, failed = false, showRecent = false;
+  bool opening = true, busy = true, failed = false, showRecent = false;
   late bool hasSaved = widget.pin.note.isNotEmpty;
   late String lastDurableNote = widget.pin.note;
   bool saveFailed = false;
@@ -50,7 +50,12 @@ class _NoteEditorState extends State<NoteEditor> {
     } catch (_) {
       failed = true;
     }
-    if (mounted) setState(() => busy = false);
+    if (mounted) {
+      setState(() {
+        opening = false;
+        busy = false;
+      });
+    }
   }
 
   @override
@@ -218,6 +223,13 @@ class _NoteEditorState extends State<NoteEditor> {
             child: const Text('Close'),
           ),
         ),
+      );
+    }
+    // Do not autofocus a read-only field: some mobile and web IMEs cache its
+    // initial input connection and discard otherwise valid edits.
+    if (opening) {
+      return const SafeArea(
+        child: ListTile(title: Text('Opening observation…')),
       );
     }
     final term = text.text.trim().toLowerCase();

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
@@ -83,6 +84,14 @@ void main() {
     },
   );
   test('A photo caption stays on the page with its picture', () async {
+    // Native unit tests do not register the host path-provider plugin.
+    final originalCache = Pdfrx.cacheDirectoryPath;
+    final cache = await Directory.systemTemp.createTemp('inspector-report-');
+    Pdfrx.cacheDirectoryPath = cache.path;
+    addTearDown(() async {
+      Pdfrx.cacheDirectoryPath = originalCache;
+      await cache.delete(recursive: true);
+    });
     await pdfrxFlutterInitialize();
     final font = await rootBundle.load('assets/report/DejaVuSans.ttf');
     final paged = ReportSnapshot(

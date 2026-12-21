@@ -12,12 +12,14 @@ const pin = (id: 'note1', number: 1, page: 2, x: .45, y: .3, note: '');
 class EditorStore extends SiteStore {
   EditorStore() : super(NativeDatabase.memory());
   Completer<void>? pending;
+  Completer<List<Photo>>? opening;
   bool refuse = false;
   String? rejectNote;
   final saves = <String>[];
 
   @override
-  Future<List<Photo>> photos(String pin) async => [];
+  Future<List<Photo>> photos(String pin) async =>
+      opening == null ? [] : await opening!.future;
   @override
   Future<void> save(String drawing, Pin pin, String note) async {
     final waiter = pending;
@@ -45,6 +47,22 @@ Widget editing(EditorStore db, {List<String> recent = const []}) => MaterialApp(
 );
 
 void main() {
+  testWidgets('first input connection opens editable after local photos load', (
+    tester,
+  ) async {
+    final db = EditorStore()..opening = Completer<List<Photo>>();
+    addTearDown(db.close);
+    await tester.pumpWidget(editing(db));
+    expect(find.byType(TextField), findsNothing);
+    db.opening!.complete([]);
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.autofocus, isTrue);
+    expect(field.readOnly, isFalse);
+    await tester.enterText(find.byType(TextField), 'Joint A');
+    await tester.pumpAndSettle();
+    expect(db.saves.last, 'Joint A');
+  });
   testWidgets('reports a local save only after SQLite acknowledges it', (
     tester,
   ) async {

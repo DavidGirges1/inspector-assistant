@@ -10,44 +10,64 @@ import 'package:pdfrx/pdfrx.dart';
 import '../store.dart';
 import 'report_data.dart';
 import 'report_photo.dart';
+import 'web_raster_stub.dart' if (dart.library.js_interop) 'web_raster.dart';
 
 const _sourceLimit = 128 * 1024 * 1024;
 const _outputImageLimit = 64 * 1024 * 1024;
 
-ReportRaster _jpeg(img.Image image) =>
-    ReportRaster(img.encodeJpg(image, quality: 83), image.width, image.height);
+Future<ReportRaster> _jpeg(img.Image image) async {
+  if (kIsWeb) {
+    return webPixels(
+      image.getBytes(order: img.ChannelOrder.rgba),
+      image.width,
+      image.height,
+    );
+  }
+  return ReportRaster(
+    img.encodeJpg(image, quality: 83),
+    image.width,
+    image.height,
+  );
+}
 
 Future<ReportRaster> _photo(Uint8List bytes, int pinNumber) async {
+  if (kIsWeb) {
+    // Reject huge sources before the browser allocates a decoded bitmap.
+    final header = img.findDecoderForData(bytes)?.startDecode(bytes);
+    if (header == null) {
+      throw FormatException(
+        'The photo on pin $pinNumber could not be read. Use a JPEG, PNG or WebP photo.',
+      );
+    }
+    if (header.width <= 0 ||
+        header.height <= 0 ||
+        header.width * header.height > 60000000) {
+      throw FormatException(
+        'A photo on pin $pinNumber is too large to export.',
+      );
+    }
+    try {
+      return await webPhoto(bytes, pinNumber);
+    } catch (_) {
+      // Keep the previous bounded rotated-JPEG decoder as a compatibility fallback.
+      if (header is img.JpegInfo) {
+        final oriented = orientedReportJpeg(bytes, header, pinNumber);
+        if (oriented != null) return oriented;
+      }
+      throw FormatException(
+        'The photo on pin $pinNumber could not be decoded. No report was saved.',
+      );
+    }
+  }
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   try {
     final descriptor = await ui.ImageDescriptor.encoded(buffer);
     try {
-      // Flutter web cannot read dimensions from an encoded ImageDescriptor.
-      // Read the image header before decoding pixels so the size limit still applies.
-      final int width, height;
-      img.JpegInfo? jpeg;
-      if (kIsWeb) {
-        final header = img.findDecoderForData(bytes)?.startDecode(bytes);
-        if (header == null) {
-          throw FormatException(
-            'The photo on pin $pinNumber could not be read. Use a JPEG, PNG or WebP photo.',
-          );
-        }
-        if (header is img.JpegInfo) jpeg = header;
-        width = header.width;
-        height = header.height;
-      } else {
-        width = descriptor.width;
-        height = descriptor.height;
-      }
-      if (width <= 0 || height <= 0 || width * height > 60 * 1000 * 1000) {
+      final width = descriptor.width, height = descriptor.height;
+      if (width <= 0 || height <= 0 || width * height > 60000000) {
         throw FormatException(
           'A photo on pin $pinNumber is too large to export.',
         );
-      }
-      if (jpeg != null) {
-        final oriented = orientedReportJpeg(bytes, jpeg, pinNumber);
-        if (oriented != null) return oriented;
       }
       final scale = math.min(1.0, 1200 / math.max(width, height));
       final codec = await descriptor.instantiateCodec(
@@ -62,7 +82,7 @@ Future<ReportRaster> _photo(Uint8List bytes, int pinNumber) async {
           );
           if (rgba == null) throw const FormatException();
           // Re-encode pixels, not the original file: location/EXIF metadata is not exported.
-          return _jpeg(
+          return await _jpeg(
             img.Image.fromBytes(
               width: frame.image.width,
               height: frame.image.height,
@@ -146,15 +166,23 @@ Future<LocalEvidence> loadLocalEvidence(SiteStore store, Drawing drawing) =>
 
 Future<ReportSnapshot> readInspectionReport(
   SiteStore store,
-  Drawing drawing,
-) async {
+  Drawing drawing, {
+  void Function(int done, int total)? onRasterProgress,
+}) async {
   final source = await loadLocalEvidence(store, drawing);
   await pdfrxFlutterInitialize();
   final doc = await PdfDocument.openData(source.bytes);
   try {
     final sheets = <ReportSheet>[];
     final crops = <String, ReportRaster>{};
+    final pageNumbers = source.pins.map((pin) => pin.page).toSet().toList()
+      ..sort();
+    final rasterCount =
+        pageNumbers.length +
+        source.pins.length +
+        source.photos.values.fold<int>(0, (n, photos) => n + photos.length);
     var encodedSize = 0;
+    var kept = 0;
     ReportRaster keep(ReportRaster raster) {
       encodedSize += raster.jpeg.length;
       if (encodedSize > _outputImageLimit) {
@@ -162,11 +190,10 @@ Future<ReportSnapshot> readInspectionReport(
           'This report exceeds the 64 MiB on-device image budget. No partial report was saved.',
         );
       }
+      onRasterProgress?.call(++kept, rasterCount);
       return raster;
     }
 
-    final pageNumbers = source.pins.map((pin) => pin.page).toSet().toList()
-      ..sort();
     for (final number in pageNumbers) {
       if (number < 1 || number > doc.pages.length) {
         throw FormatException(
@@ -219,7 +246,7 @@ Future<ReportSnapshot> readInspectionReport(
             height: ch,
           );
           _mark(crop, x - left, y - top, pin.number);
-          crops[pin.id] = keep(_jpeg(crop));
+          crops[pin.id] = keep(await _jpeg(crop));
         }
         for (final pin in pagePins) {
           _mark(
@@ -229,7 +256,7 @@ Future<ReportSnapshot> readInspectionReport(
             pin.number,
           );
         }
-        sheets.add(ReportSheet(number, keep(_jpeg(map))));
+        sheets.add(ReportSheet(number, keep(await _jpeg(map))));
       } finally {
         bitmap.dispose();
       }

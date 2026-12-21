@@ -35,6 +35,7 @@ class _ReportDialogState extends State<_ReportDialog> {
   var format = _Format.pdf;
   var paper = ReportPaper.a4;
   var busy = false;
+  var progressStep = 0;
   Uint8List? bytes;
   String? error;
   String? summary;
@@ -45,9 +46,21 @@ class _ReportDialogState extends State<_ReportDialog> {
       busy = true;
       error = null;
       summary = null;
+      progressStep = 0;
     });
     try {
-      final report = await readInspectionReport(widget.store, widget.drawing);
+      final report = await readInspectionReport(
+        widget.store,
+        widget.drawing,
+        onRasterProgress: (done, total) {
+          // At most 20 redraws. An indeterminate animation would repaint the
+          // entire canvas while the browser is decoding the engineer's photos.
+          final next = (done * 20) ~/ total;
+          if (mounted && next != progressStep) {
+            setState(() => progressStep = next);
+          }
+        },
+      );
       final result = format == _Format.pdf
           ? await writeReportPdf(
               report,
@@ -183,10 +196,24 @@ class _ReportDialogState extends State<_ReportDialog> {
                 ],
               ),
               if (busy)
-                const Padding(
-                  padding: EdgeInsets.only(top: 16),
-                  child: LinearProgressIndicator(
-                    semanticsLabel: 'Preparing report',
+                Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        ready
+                            ? 'Saving report…'
+                            : progressStep == 20
+                            ? 'Writing ${extension.toUpperCase()}…'
+                            : 'Preparing drawings and photos…',
+                      ),
+                      const SizedBox(height: 6),
+                      LinearProgressIndicator(
+                        value: ready ? 1 : progressStep / 20,
+                        semanticsLabel: 'Preparing report',
+                      ),
+                    ],
                   ),
                 ),
               if (summary != null)

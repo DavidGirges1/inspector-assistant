@@ -252,7 +252,12 @@ def main():
         expect(404,who=t)
         assert psql("SELECT count(*) FROM projects;") == "2"
         print("PASS: same still-valid JWT immediately loses write and read after committed membership changes")
-        print("Workspace project integration: PASS (synthetic records; no real accounts).")
+        from field_visits import run_field_checks
+        stop(proc)
+        run_field_checks(tmp=tmp, stack=stack, cfg=cfg, psql=psql, dsn=dsn, start_app=start_app,
+                         stop=stop, request=request, eventually=eventually, token=token, company=A,
+                         other_company=B, admin=ADMIN, eng=ENG, project=P1, second_project=P2)
+        print("Workspace project and field integration: PASS (synthetic records; no real accounts).")
 
 
 if __name__ == "__main__":

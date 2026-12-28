@@ -21,6 +21,9 @@ The setup script downloads a checksum-verified SQLite WebAssembly module and bui
 2. Tap a point. Type a note or reuse one from this inspection. Attach one or more sample photos and choose **Done**.
 3. Zoom and scroll. Tap the pin or use the notes list to edit it. Reload the page and reopen the same draft.
 4. Open **Export report** after a save. Prepare the report and save the PDF or editable Word document. Check the notes and photos against their numbered points. Report exports are not restorable draft backups.
+5. Return to **On this device**. Open the draft’s three-dot menu and choose **Back up inspection** → **Save backup**. Check your downloads for the .iab file. Choose **Restore backup** to import it as a new independent draft. Compare the pins and photos with the original before you choose **Delete draft**.
+
+**Backup scope.** One .iab file contains one unchanged PDF, saved observations, coordinates, numbers and original photo bytes in order. Original photos may contain GPS or other metadata. The file is unencrypted. Store it privately and only restore your own trusted backups. A checksum detects accidental damage. Restore assigns fresh internal IDs and leaves other drafts intact. The pilot supports up to 128 MiB of drawing and photo data, with up to 8 MiB for notes and other backup information. Available memory and device storage may impose lower limits. Use synthetic data only.
 
 The app uses Drift and SQLite on-device. The sealed release can reopen in a tested browser profile after one online visit and completed shell cache. The development server does not install that cache. Drafts remain tied to the device or browser profile and origin; clearing app/site data removes them. Multi-tab editing, recovery from storage eviction, and native field use remain unverified. See the [private preview runbook](ops/contabo-preview/README.md).
 

@@ -43,3 +43,5 @@ TestResults/
 .DS_Store
 Thumbs.db
 *.log
+
+*.iab

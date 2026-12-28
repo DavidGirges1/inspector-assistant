@@ -134,6 +134,55 @@ class _NoteEditorState extends State<NoteEditor> {
     savedWithPhotoChange();
   });
 
+  Future<void> preview(int index) async {
+    FocusScope.of(context).unfocus();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => Dialog.fullscreen(
+        backgroundColor: const Color(0xff102433),
+        child: SafeArea(
+          child: Column(
+            children: [
+              AppBar(
+                automaticallyImplyLeading: false,
+                title: Text('Photo ${index + 1} of ${photos.length}'),
+                actions: [
+                  IconButton(
+                    tooltip: 'Close photo',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: InteractiveViewer(
+                  maxScale: 6,
+                  child: Center(
+                    child: Image.memory(
+                      photos[index].bytes,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Text(
+                        'Photo preview unavailable.',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(
+                  'Observation ${widget.pin.number}  ·  Page ${widget.pin.page}',
+                  style: const TextStyle(color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> removePhoto(Photo photo, int number) async {
     final lastEvidence = photos.length == 1 && text.text.trim().isEmpty;
     final question = lastEvidence
@@ -273,6 +322,14 @@ class _NoteEditorState extends State<NoteEditor> {
           children: [
             Row(
               children: [
+                if (MediaQuery.sizeOf(context).width > 420) ...[
+                  CircleAvatar(
+                    backgroundColor: const Color(0xff174fcc),
+                    foregroundColor: Colors.white,
+                    child: Text('${widget.pin.number}'),
+                  ),
+                  const SizedBox(width: 12),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -412,6 +469,7 @@ class _NoteEditorState extends State<NoteEditor> {
                           save(s);
                         },
                 ),
+            if (photos.isNotEmpty) const SizedBox(height: 8),
             if (photos.isNotEmpty)
               SizedBox(
                 height: 96,
@@ -425,17 +483,24 @@ class _NoteEditorState extends State<NoteEditor> {
                       borderRadius: BorderRadius.circular(8),
                       child: Stack(
                         children: [
-                          Image.memory(
-                            photo.bytes,
-                            cacheWidth: 256,
-                            width: 110,
-                            height: 96,
-                            fit: BoxFit.cover,
-                            semanticLabel: 'Photo ${i + 1} of ${photos.length}',
-                            errorBuilder: (_, _, _) => const SizedBox(
-                              width: 110,
-                              height: 96,
-                              child: Center(child: Text('No preview')),
+                          Semantics(
+                            button: true,
+                            label: 'View photo ${i + 1}',
+                            child: InkWell(
+                              onTap: busy ? null : () => preview(i),
+                              child: Image.memory(
+                                photo.bytes,
+                                cacheWidth: 256,
+                                width: 110,
+                                height: 96,
+                                fit: BoxFit.cover,
+                                excludeFromSemantics: true,
+                                errorBuilder: (_, _, _) => const SizedBox(
+                                  width: 110,
+                                  height: 96,
+                                  child: Center(child: Text('No preview')),
+                                ),
+                              ),
                             ),
                           ),
                           Positioned(

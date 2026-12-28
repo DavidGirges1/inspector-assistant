@@ -7,6 +7,8 @@ from contextlib import ExitStack
 from functools import partial
 import http.server
 import io
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -172,8 +174,34 @@ def run(build):
         ctx.set_offline(True)
         page.reload()
         semantics()
-        page.get_by_text("Training drawing.pdf", exact=False).first.click()
-        print("PASS: offline reload restores a captured inspection", flush=True)
+        options = btn("Draft options")
+        options.click()
+        page.get_by_role("menuitem", name="Back up inspection").click()
+        with page.expect_download() as downloaded:
+            btn("Save backup").click()
+        backup = temp / "original.iab"
+        downloaded.value.save_as(backup)
+        data = backup.read_bytes()
+        assert hashlib.sha256(data[:-32]).digest() == data[-32:]
+        offset = 4 + int.from_bytes(data[:4], "big")
+        manifest = json.loads(data[4:offset])
+        assert [pin["note"] for pin in manifest["pins"]] == notes
+        plan = (build / "assets/assets/training-sheet.pdf").read_bytes()
+        assert data[offset:-32] == plan + b"".join(f.read_bytes() for f in files)
+        options.click()
+        page.get_by_role("menuitem", name="Delete draft").click()
+        btn("Delete draft").click()
+        page.get_by_text("No drafts yet", exact=False).wait_for()
+        with page.expect_file_chooser() as picker:
+            btn("Restore backup").click()
+        picker.value.set_files(backup)
+        restored = page.get_by_role("button", name=re.compile(r"Training drawing\.pdf.*2 observations"))
+        restored.wait_for()
+        page.reload()
+        semantics()
+        restored.click()
+        btn("2 notes").wait_for()
+        print("PASS: offline backup, deletion, restore as a new draft and reload", flush=True)
         for n, ext in enumerate(["pdf", "docx", "pdf", "docx"]):
             started = time.monotonic()
             btn("Export report").click()

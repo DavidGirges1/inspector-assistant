@@ -73,7 +73,7 @@ class _ReportDialogState extends State<_ReportDialog> {
       setState(() {
         bytes = result;
         summary =
-            '${report.findings.length} pins · $count photos · ${(result.length / 1024).ceil()} KB';
+            '${report.findings.length} ${report.findings.length == 1 ? 'pin' : 'pins'} · $count ${count == 1 ? 'photo' : 'photos'} · ${(result.length / 1024).ceil()} KB';
       });
     } on FormatException catch (e) {
       if (mounted) {
@@ -138,103 +138,112 @@ class _ReportDialogState extends State<_ReportDialog> {
       canPop: !busy,
       child: AlertDialog(
         title: const Text('Export inspection'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                widget.drawing.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Creates a draft on this device. Review the numbered plans, notes and photographs before sharing.',
-              ),
-              const SizedBox(height: 16),
-              const Text('Format'),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final f in _Format.values)
-                    ChoiceChip(
-                      label: Text(f == _Format.pdf ? 'PDF' : 'Editable Word'),
-                      selected: format == f,
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(() {
-                              format = f;
-                              bytes = null;
-                              error = null;
-                              summary = null;
-                            }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              const Text('Paper'),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final s in ReportPaper.values)
-                    ChoiceChip(
-                      label: Text(s == ReportPaper.a4 ? 'A4' : 'Letter'),
-                      selected: paper == s,
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(() {
-                              paper = s;
-                              bytes = null;
-                              error = null;
-                              summary = null;
-                            }),
-                    ),
-                ],
-              ),
-              if (busy)
-                Padding(
-                  padding: const EdgeInsets.only(top: 16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        ready
-                            ? 'Saving report…'
-                            : progressStep == 20
-                            ? 'Writing ${extension.toUpperCase()}…'
-                            : 'Preparing drawings and photos…',
-                      ),
-                      const SizedBox(height: 6),
-                      LinearProgressIndicator(
-                        value: ready ? 1 : progressStep / 20,
-                        semanticsLabel: 'Preparing report',
-                      ),
-                    ],
-                  ),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.drawing.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
-              if (summary != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Semantics(liveRegion: true, child: Text(summary!)),
+                const SizedBox(height: 8),
+                const Text(
+                  'Creates a draft on this device. Review the numbered plans, notes and photographs before sharing.',
                 ),
-              if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                const SizedBox(height: 16),
+                const Text(
+                  'Format',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final f in _Format.values)
+                      ChoiceChip(
+                        label: Text(f == _Format.pdf ? 'PDF' : 'Editable Word'),
+                        selected: format == f,
+                        onSelected: busy
+                            ? null
+                            : (_) => setState(() {
+                                format = f;
+                                bytes = null;
+                                error = null;
+                                summary = null;
+                              }),
                       ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Paper',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final s in ReportPaper.values)
+                      ChoiceChip(
+                        label: Text(s == ReportPaper.a4 ? 'A4' : 'Letter'),
+                        selected: paper == s,
+                        onSelected: busy
+                            ? null
+                            : (_) => setState(() {
+                                paper = s;
+                                bytes = null;
+                                error = null;
+                                summary = null;
+                              }),
+                      ),
+                  ],
+                ),
+                if (busy)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ready
+                              ? 'Saving report…'
+                              : progressStep == 20
+                              ? 'Writing ${extension.toUpperCase()}…'
+                              : 'Preparing drawings and photos…',
+                        ),
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: ready ? 1 : progressStep / 20,
+                          semanticsLabel: 'Preparing report',
+                        ),
+                      ],
                     ),
                   ),
-                ),
-            ],
+                if (summary != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Semantics(liveRegion: true, child: Text(summary!)),
+                  ),
+                if (error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
         actions: [

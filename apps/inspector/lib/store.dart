@@ -173,6 +173,11 @@ class SiteStore extends GeneratedDatabase {
     await save(drawing, pin, note);
   });
 
+  Future<void> deleteDrawing(String id) => transaction(() async {
+    await customStatement("DELETE FROM pins WHERE drawing=?", [id]);
+    await customStatement("DELETE FROM drawings WHERE id=?", [id]);
+  });
+
   Future<void> detach(String id) =>
       customStatement('DELETE FROM photos WHERE id=?', [id]);
   Future<void> remove(String pin) =>

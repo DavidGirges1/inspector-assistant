@@ -46,6 +46,19 @@ On 21 December a sealed release build on desktop Chromium 158 completed four con
 
 To repeat the everyday-photo test from `apps/inspector`, use `CHROMIUM_PATH=/path/to/chromium python3 tool/offline/test_report_downloads.py build/web` against the sealed build. The synthetic test requires Python Playwright, PyMuPDF and Pillow.
 
+### Offline pilot update, 28 December 2026
+
+The web client now supports local .iab backup and restore, independent draft copies, confirmed deletion, page navigation, zoom buttons and full-screen photo review. Backups preserve originals and are unencrypted. Review [the verification record](verification.md) before testing.
+
+To repeat the large synthetic test with Python 3, PyMuPDF and Pillow, run from the project root using an empty directory outside the repository.
+
+1. Run `python3 tests/capacity_fixture.py /private/test-directory`.
+2. Open the sealed app, wait for the offline cache, disconnect, restore `capacity.iab` and open its 100 observations.
+3. Time export from the first press of **Export report** through the second completed download. Use A4 and save the two files as `bulk.pdf` and `bulk.docx` in the same private directory. Record the time to restore separately.
+4. Run `python3 tests/capacity_fixture.py /private/test-directory --check`. The check covers the 99 typed notes, one photo-only pin, all 300 images, PDF caption grouping, links and Word media order. Also review both files visually in the contractor’s software.
+
+The patterned 1600 × 1200 JPEGs distinguish every image and expose ordering errors. They do not represent the codec mix, resolution, memory pressure or capture time of a physical phone.
+
 ## Decisions to validate with the engineer
 
 - Should general site photos have their own gallery? What needs to appear in the report?

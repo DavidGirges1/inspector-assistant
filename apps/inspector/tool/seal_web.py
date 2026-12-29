@@ -39,7 +39,7 @@ ASSET = re.compile(
 def bundle_text_font(root):
     # CanvasKit otherwise fetches the default UI font from a third-party origin.
     manifest = root / "assets" / "FontManifest.json"
-    families = json.loads(manifest.read_text())
+    families = json.loads(manifest.read_text(encoding="utf-8"))
     if any(family["family"] == "Roboto" for family in families):
         return
     executable = shutil.which("flutter")
@@ -63,7 +63,7 @@ def bundle_text_font(root):
         {"asset": "fonts/Roboto-Regular.ttf", "weight": 400},
         {"asset": "fonts/Roboto-Bold.ttf", "weight": 700},
     ]})
-    manifest.write_text(json.dumps(families, ensure_ascii=False))
+    manifest.write_text(json.dumps(families, ensure_ascii=False), encoding="utf-8")
 
 
 def seal(root):
@@ -75,10 +75,10 @@ def seal(root):
     bootstrap = root / "flutter_bootstrap.js"
     if bootstrap.is_symlink():
         raise ValueError("invalid symlinked bootstrap")
-    js = bootstrap.read_text()
+    js = bootstrap.read_text(encoding="utf-8")
     if js.count(BOOT_OFF) + js.count(BOOT_ON) != 1:
         raise ValueError("build does not contain the Inspector Assistant bootstrap; rebuild the exact source")
-    sealed_bootstrap = js.replace(BOOT_OFF, BOOT_ON).encode()
+    sealed_bootstrap = js.replace(BOOT_OFF, BOOT_ON).encode("utf-8")
     bundle_text_font(root)
     files = {}
     total = 0
@@ -94,19 +94,34 @@ def seal(root):
         files[rel] = "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
         total += len(data)
     # A cached manifest alone is not enough: every referenced font must be in the shell.
-    font_manifest = json.loads((root / "assets/FontManifest.json").read_text())
+    font_manifest = json.loads((root / "assets/FontManifest.json").read_text(encoding="utf-8"))
     fonts = {"assets/" + font["asset"] for family in font_manifest for font in family["fonts"]}
     missing_fonts = fonts.difference(files)
     if missing_fonts:
         raise ValueError("font manifest references unsealed assets: " + ", ".join(sorted(missing_fonts)))
+    app_version = "dev"
+    version_file = root / "version.json"
+    if version_file.is_file():
+        try:
+            meta = json.loads(version_file.read_text(encoding="utf-8"))
+            v = meta.get("version", "")
+            b = meta.get("build_number", "")
+            if v:
+                app_version = f"{v}+{b}" if b else str(v)
+        except Exception:
+            pass
     encoded = json.dumps(files, sort_keys=True, separators=(",", ":"))
-    template = (HERE / "offline" / "worker.js").read_text()
-    version = hashlib.sha256((encoded + template).encode()).hexdigest()
-    output = template.replace("__INSPECTOR_ASSETS__", encoded).replace("__INSPECTOR_VERSION__", version)
+    template = (HERE / "offline" / "worker.js").read_text(encoding="utf-8")
+    version = hashlib.sha256((encoded + template).encode("utf-8")).hexdigest()
+    output = (
+        template.replace("__INSPECTOR_ASSETS__", encoded)
+        .replace("__INSPECTOR_VERSION__", version)
+        .replace("__INSPECTOR_APP_VERSION__", app_version)
+    )
     # Only touch the disposable staging directory after the inventory fully validates.
     if BOOT_OFF in js:
         bootstrap.write_bytes(sealed_bootstrap)
-    (root / "inspector-shell.js").write_text(output)
+    (root / "inspector-shell.js").write_text(output, encoding="utf-8")
     return len(files), total, version
 
 

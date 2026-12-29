@@ -1,0 +1,1 @@
+export 'tab_guard_stub.dart' if (dart.library.js_interop) 'tab_guard_web.dart';

@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:file_saver/file_saver.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:uuid/uuid.dart';
@@ -11,6 +15,8 @@ import 'editor.dart';
 import 'observation_index.dart';
 import 'report/inspection_report.dart';
 import 'store.dart';
+import 'tab_guard.dart';
+import 'updates/updater.dart';
 
 const ink = Color(0xff122f42);
 const blue = Color(0xff174fcc);
@@ -20,9 +26,31 @@ void main() {
   runApp(InspectorApp(store: SiteStore.local()));
 }
 
-class InspectorApp extends StatelessWidget {
-  const InspectorApp({super.key, required this.store});
+class InspectorApp extends StatefulWidget {
+  const InspectorApp({super.key, required this.store, this.updater});
   final SiteStore store;
+  final AppUpdater? updater;
+
+  @override
+  State<InspectorApp> createState() => _InspectorAppState();
+}
+
+class _InspectorAppState extends State<InspectorApp> {
+  late final AppUpdater updater = widget.updater ?? AppUpdater.create();
+  late final TabGuard tabGuard = TabGuard();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(updater.initialize());
+  }
+
+  @override
+  void dispose() {
+    if (widget.updater == null) updater.dispose();
+    tabGuard.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -68,24 +96,224 @@ class InspectorApp extends StatelessWidget {
         border: OutlineInputBorder(),
       ),
     ),
-    home: Library(store: store),
+    home: Library(store: widget.store, updater: updater, tabGuard: tabGuard),
+  );
+}
+
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner({required this.updater, this.compact = false});
+  final AppUpdater updater;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: updater,
+    builder: (context, _) {
+      final show =
+          !updater.postponed &&
+          (updater.status == UpdateStatus.available ||
+              updater.status == UpdateStatus.downloading ||
+              updater.status == UpdateStatus.readyToInstall);
+      if (!show) return const SizedBox.shrink();
+      final ready = updater.status == UpdateStatus.readyToInstall;
+      final downloading = updater.status == UpdateStatus.downloading;
+      final version = updater.availableVersion ?? 'new version';
+      final title = ready
+          ? 'Update ready ($version)'
+          : downloading
+          ? 'Downloading update ($version)…'
+          : 'Update available ($version)';
+      final notes = updater.releaseNotes;
+      return Material(
+        color: ready ? const Color(0xffe8f4ee) : const Color(0xffeaf0fc),
+        borderRadius: BorderRadius.circular(compact ? 0 : 12),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 12 : 16,
+            vertical: compact ? 8 : 12,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    ready
+                        ? Icons.system_update_alt
+                        : Icons.cloud_download_outlined,
+                    size: 18,
+                    color: ready ? const Color(0xff136753) : blue,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: ready ? const Color(0xff136753) : ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (!compact && notes != null && notes.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(notes, style: const TextStyle(color: Color(0xff334b5c))),
+              ],
+              if (downloading) ...[
+                const SizedBox(height: 8),
+                LinearProgressIndicator(value: updater.progress),
+              ],
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (ready)
+                    FilledButton(
+                      onPressed: updater.busy ? null : updater.applyUpdate,
+                      child: Text(
+                        updater.busy
+                            ? 'Save edits first'
+                            : (kIsWeb ? 'Restart to update' : 'Install update'),
+                      ),
+                    )
+                  else if (!downloading)
+                    FilledButton(
+                      onPressed: updater.downloadUpdate,
+                      child: const Text('Download update'),
+                    ),
+                  TextButton(
+                    onPressed: updater.postponeUpdate,
+                    child: const Text('Later'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    },
   );
 }
 
 class Library extends StatefulWidget {
-  const Library({super.key, required this.store});
+  const Library({
+    super.key,
+    required this.store,
+    required this.updater,
+    required this.tabGuard,
+  });
   final SiteStore store;
+  final AppUpdater updater;
+  final TabGuard tabGuard;
   @override
   State<Library> createState() => _LibraryState();
 }
 
 class _LibraryState extends State<Library> {
   late Future<List<DrawingEntry>> documents = widget.store.libraryEntries();
+  EditorDraft? recoverableDraft;
   bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_checkRecovery());
+  }
+
+  Future<void> _checkRecovery() async {
+    try {
+      // Recover Android camera photos if the OS terminated the activity.
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        final pending = await widget.store.latestEditorDraft(
+          awaitingCameraOnly: true,
+        );
+        if (pending != null) {
+          final response = await ImagePicker().retrieveLostData();
+          if (!response.isEmpty && response.file != null) {
+            final bytes = await response.file!.readAsBytes();
+            final pin = (
+              id: pending.pinId,
+              number: pending.number,
+              page: pending.page,
+              x: pending.x,
+              y: pending.y,
+              note: pending.note,
+            );
+            await widget.store.saveWithPhoto(
+              pending.drawing,
+              pin,
+              pending.note,
+              (id: const Uuid().v4(), bytes: bytes),
+            );
+            await widget.store.clearEditorDraft(pending.id);
+            if (mounted) {
+              setState(() => documents = widget.store.libraryEntries());
+              notify(
+                'Recovered camera photo for Observation ${pending.number}.',
+              );
+            }
+            return;
+          }
+        }
+      }
+      final draft = await widget.store.latestEditorDraft();
+      if (mounted && draft != null) {
+        setState(() => recoverableDraft = draft);
+      }
+    } catch (_) {
+      // Recovery check must never block opening saved inspections.
+    }
+  }
+
+  Future<void> _resumeDraft(EditorDraft draft) async {
+    setState(() => busy = true);
+    try {
+      final list = await widget.store.drawings();
+      final matches = list.where((d) => d.id == draft.drawing).toList();
+      if (matches.isEmpty) {
+        await widget.store.clearEditorDraft(draft.id);
+        if (mounted) setState(() => recoverableDraft = null);
+        return;
+      }
+      final drawing = matches.first;
+      final bytes = await widget.store.pdf(drawing.id);
+      final pins = await widget.store.pins(drawing.id);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DrawingView(
+            drawing: drawing,
+            bytes: bytes,
+            store: widget.store,
+            initial: pins,
+            updater: widget.updater,
+            tabGuard: widget.tabGuard,
+            initialDraft: draft,
+          ),
+        ),
+      );
+      if (mounted) {
+        final next = await widget.store.latestEditorDraft();
+        setState(() {
+          recoverableDraft = next;
+          documents = widget.store.libraryEntries();
+        });
+      }
+    } catch (_) {
+      notify('Could not resume draft. Your saved notes are unchanged.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
 
   Future<void> open({Drawing? selected, bool sample = false}) async {
     if (busy) return;
     setState(() => busy = true);
+    widget.updater.setBusy(true);
+    widget.tabGuard.setBusy(true);
     try {
       final Uint8List bytes;
       final Drawing drawing;
@@ -116,6 +344,8 @@ class _LibraryState extends State<Library> {
       }
       final pins = await widget.store.pins(drawing.id);
       if (!mounted) return;
+      widget.updater.setBusy(false);
+      widget.tabGuard.setBusy(false);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => DrawingView(
@@ -123,6 +353,8 @@ class _LibraryState extends State<Library> {
             bytes: bytes,
             store: widget.store,
             initial: pins,
+            updater: widget.updater,
+            tabGuard: widget.tabGuard,
           ),
         ),
       );
@@ -137,9 +369,13 @@ class _LibraryState extends State<Library> {
         );
       }
     } finally {
+      widget.updater.setBusy(false);
+      widget.tabGuard.setBusy(false);
       if (mounted) {
+        final next = await widget.store.latestEditorDraft();
         setState(() {
           busy = false;
+          recoverableDraft = next;
           documents = widget.store.libraryEntries();
         });
       }
@@ -172,6 +408,7 @@ class _LibraryState extends State<Library> {
         const backup = XTypeGroup(
           label: 'Inspector backup',
           extensions: ['iab'],
+          mimeTypes: ['application/octet-stream'],
           uniformTypeIdentifiers: ['public.data'],
         );
         final file = await openFile(acceptedTypeGroups: [backup]);
@@ -373,6 +610,133 @@ class _LibraryState extends State<Library> {
                   ],
                 ),
                 const SizedBox(height: 20),
+                _UpdateBanner(updater: widget.updater),
+                if (recoverableDraft != null) ...[
+                  const SizedBox(height: 12),
+                  Material(
+                    color: const Color(0xfffff6e5),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Unsaved draft recovered (Observation ${recoverableDraft!.number}, Page ${recoverableDraft!.page})',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: ink,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            recoverableDraft!.note.isEmpty
+                                ? 'Pending camera attachment or interrupted edit.'
+                                : recoverableDraft!.note,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              FilledButton(
+                                onPressed: busy
+                                    ? null
+                                    : () => _resumeDraft(recoverableDraft!),
+                                child: const Text('Resume draft'),
+                              ),
+                              TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () async {
+                                        final id = recoverableDraft!.id;
+                                        await widget.store.clearEditorDraft(id);
+                                        if (mounted) {
+                                          setState(
+                                            () => recoverableDraft = null,
+                                          );
+                                        }
+                                      },
+                                child: const Text('Discard'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                ListenableBuilder(
+                  listenable: widget.updater,
+                  builder: (context, _) {
+                    final u = widget.updater;
+                    final color = u.offlineReady
+                        ? const Color(0xff136753)
+                        : const Color(0xff6b5200);
+                    return Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              u.offlineReady
+                                  ? Icons.offline_pin_outlined
+                                  : Icons.cloud_queue,
+                              size: 18,
+                              color: color,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                u.offlineLabel,
+                                style: TextStyle(
+                                  color: color,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          'v${u.installedVersion}',
+                          style: const TextStyle(color: Color(0xff526477)),
+                        ),
+                        TextButton.icon(
+                          onPressed: u.status == UpdateStatus.checking
+                              ? null
+                              : () => u.checkForUpdates(manual: true),
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: Text(
+                            u.status == UpdateStatus.checking
+                                ? 'Checking…'
+                                : 'Check for updates',
+                          ),
+                        ),
+                        if (u.status == UpdateStatus.upToDate)
+                          const Text(
+                            'Up to date',
+                            style: TextStyle(color: Color(0xff136753)),
+                          ),
+                        if (u.error != null)
+                          Text(
+                            u.error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
                 const Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -495,11 +859,17 @@ class DrawingView extends StatefulWidget {
     required this.bytes,
     required this.store,
     required this.initial,
+    required this.updater,
+    required this.tabGuard,
+    this.initialDraft,
   });
   final Drawing drawing;
   final Uint8List bytes;
   final SiteStore store;
   final List<Pin> initial;
+  final AppUpdater updater;
+  final TabGuard tabGuard;
+  final EditorDraft? initialDraft;
   @override
   State<DrawingView> createState() => _DrawingViewState();
 }
@@ -510,6 +880,52 @@ class _DrawingViewState extends State<DrawingView> {
   Pin? editing;
   String? lastSaved;
   bool preparing = false;
+  bool openElsewhere = false;
+  StreamSubscription<String>? _changeSub;
+  StreamSubscription<Set<String>>? _conflictSub;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.tabGuard.setActiveDrawing(widget.drawing.id);
+    openElsewhere = widget.tabGuard.isDrawingOpenElsewhere(widget.drawing.id);
+    _conflictSub = widget.tabGuard.openDrawingsElsewhere.listen((active) {
+      final elsewhere = active.contains(widget.drawing.id);
+      if (mounted && elsewhere != openElsewhere) {
+        setState(() => openElsewhere = elsewhere);
+      }
+    });
+    _changeSub = widget.tabGuard.dataChanges.listen((drawingId) async {
+      if (drawingId == widget.drawing.id && editing == null && mounted) {
+        final latest = await widget.store.pins(widget.drawing.id);
+        if (mounted && editing == null) setState(() => pins = latest);
+      }
+    });
+    final draft = widget.initialDraft;
+    if (draft != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await edit((
+          id: draft.pinId,
+          number: draft.number,
+          page: draft.page,
+          x: draft.x,
+          y: draft.y,
+          note: draft.note,
+        ));
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _changeSub?.cancel();
+    _conflictSub?.cancel();
+    widget.tabGuard.setActiveDrawing(null);
+    widget.tabGuard.setBusy(false);
+    widget.updater.setBusy(false);
+    super.dispose();
+  }
 
   Future<void> newPin(int page, double x, double y) async {
     if (preparing || editing != null) return;
@@ -543,6 +959,8 @@ class _DrawingViewState extends State<DrawingView> {
   Future<void> edit(Pin pin) async {
     if (editing != null) return;
     setState(() => editing = pin);
+    widget.updater.setBusy(true);
+    widget.tabGuard.setBusy(true);
     try {
       final outcome = await showModalBottomSheet<String>(
         context: context,
@@ -554,6 +972,7 @@ class _DrawingViewState extends State<DrawingView> {
           store: widget.store,
           drawing: widget.drawing.id,
           pin: pin,
+          onSaved: () => widget.tabGuard.notifyDataChanged(widget.drawing.id),
           recent: pins.reversed
               .where((p) => p.id != pin.id)
               .map((p) => p.note.trim())
@@ -563,6 +982,9 @@ class _DrawingViewState extends State<DrawingView> {
         ),
       );
       final latest = await widget.store.pins(widget.drawing.id);
+      if (outcome == 'saved' || outcome == 'deleted') {
+        widget.tabGuard.notifyDataChanged(widget.drawing.id);
+      }
       if (mounted) {
         setState(() {
           pins = latest;
@@ -585,17 +1007,82 @@ class _DrawingViewState extends State<DrawingView> {
         );
       }
     } finally {
+      widget.updater.setBusy(false);
+      widget.tabGuard.setBusy(false);
       if (mounted) setState(() => editing = null);
+    }
+  }
+
+  Future<void> pickOverlappingPin(
+    List<Pin> matches,
+    int pageNumber,
+    double nx,
+    double ny,
+  ) async {
+    final choice = await showModalBottomSheet<Object?>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
+              child: Text(
+                'Nearby observations',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+              ),
+            ),
+            for (final p in matches)
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: blue,
+                  foregroundColor: Colors.white,
+                  child: Text('${p.number}'),
+                ),
+                title: Text(
+                  p.note.isEmpty ? 'Photos only' : p.note,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text('Page ${p.page}'),
+                onTap: () => Navigator.pop(ctx, p),
+              ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.add_location_alt_outlined, color: blue),
+              title: const Text('Add a new observation here'),
+              onTap: () => Navigator.pop(ctx, 'new'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice is Pin) {
+      await edit(choice);
+    } else if (choice == 'new') {
+      await newPin(pageNumber, nx, ny);
     }
   }
 
   int page = 1, total = 0;
 
-  void export() => showInspectionReport(
-    context,
-    store: widget.store,
-    drawing: widget.drawing,
-  );
+  Future<void> export() async {
+    widget.updater.setBusy(true);
+    widget.tabGuard.setBusy(true);
+    try {
+      await showInspectionReport(
+        context,
+        store: widget.store,
+        drawing: widget.drawing,
+      );
+    } finally {
+      widget.updater.setBusy(false);
+      widget.tabGuard.setBusy(false);
+    }
+  }
 
   Widget toolbar() {
     final wide = MediaQuery.sizeOf(context).width >= 680;
@@ -737,85 +1224,112 @@ class _DrawingViewState extends State<DrawingView> {
           ),
       ],
     ),
-    body: PdfViewer.data(
-      widget.bytes,
-      sourceName: widget.drawing.id,
-      controller: viewer,
-      params: PdfViewerParams(
-        backgroundColor: const Color(0xffdce3ea),
-        onViewerReady: (doc, controller) {
-          if (mounted) setState(() => total = doc.pages.length);
-        },
-        onPageChanged: (number) {
-          if (mounted && number != null && number != page) {
-            setState(() => page = number);
-          }
-        },
-        pageOverlaysBuilder: (context, rect, page) => [
-          Positioned.fill(
-            child: PdfOverlayInteractionRegion(
-              onTap: (details) {
-                final point = details.localPosition;
-                final onPage = pins.where((p) => p.page == page.pageNumber);
-                Pin? hit;
-                double nearest = 22;
-                for (final p in onPage) {
-                  final distance =
-                      (point - Offset(rect.width * p.x, rect.height * p.y))
-                          .distance;
-                  if (distance < nearest) {
-                    hit = p;
-                    nearest = distance;
-                  }
-                }
-                if (hit != null) {
-                  edit(hit);
-                } else {
-                  newPin(
-                    page.pageNumber,
-                    (point.dx / rect.width).clamp(0.0, 1.0),
-                    (point.dy / rect.height).clamp(0.0, 1.0),
-                  );
-                }
-                return true;
-              },
-              child: const ColoredBox(color: Colors.transparent),
+    body: Column(
+      children: [
+        if (openElsewhere)
+          Material(
+            color: const Color(0xfffff0d6),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded, color: Color(0xff8a4b00)),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'This inspection is open in another browser tab. Close the other tab or reload before editing to avoid conflicts.',
+                      style: TextStyle(color: ink, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          for (final p in [
-            ...pins,
-            if (editing case final draft?
-                when !pins.any((p) => p.id == draft.id))
-              draft,
-          ].where((p) => p.page == page.pageNumber))
-            Positioned(
-              left: p.x * rect.width - 16,
-              top: p.y * rect.height - 16,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: blue,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 2),
+        _UpdateBanner(updater: widget.updater, compact: true),
+        Expanded(
+          child: PdfViewer.data(
+            widget.bytes,
+            sourceName: widget.drawing.id,
+            controller: viewer,
+            params: PdfViewerParams(
+              backgroundColor: const Color(0xffdce3ea),
+              onViewerReady: (doc, controller) {
+                if (mounted) setState(() => total = doc.pages.length);
+              },
+              onPageChanged: (number) {
+                if (mounted && number != null && number != page) {
+                  setState(() => page = number);
+                }
+              },
+              pageOverlaysBuilder: (context, rect, page) => [
+                Positioned.fill(
+                  child: PdfOverlayInteractionRegion(
+                    onTap: (details) {
+                      final point = details.localPosition;
+                      final nx = (point.dx / rect.width).clamp(0.0, 1.0);
+                      final ny = (point.dy / rect.height).clamp(0.0, 1.0);
+                      final nearby = [
+                        for (final p in pins.where(
+                          (p) => p.page == page.pageNumber,
+                        ))
+                          if ((point -
+                                      Offset(
+                                        rect.width * p.x,
+                                        rect.height * p.y,
+                                      ))
+                                  .distance <=
+                              26)
+                            p,
+                      ];
+                      if (nearby.length > 1) {
+                        pickOverlappingPin(nearby, page.pageNumber, nx, ny);
+                      } else if (nearby.length == 1) {
+                        edit(nearby.single);
+                      } else {
+                        newPin(page.pageNumber, nx, ny);
+                      }
+                      return true;
+                    },
+                    child: const ColoredBox(color: Colors.transparent),
                   ),
-                  child: SizedBox.square(
-                    dimension: 32,
-                    child: Center(
-                      child: Text(
-                        '${p.number}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
+                ),
+                for (final p in [
+                  ...pins,
+                  if (editing case final draft?
+                      when !pins.any((p) => p.id == draft.id))
+                    draft,
+                ].where((p) => p.page == page.pageNumber))
+                  Positioned(
+                    left: p.x * rect.width - 16,
+                    top: p.y * rect.height - 16,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: blue,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 2),
+                        ),
+                        child: SizedBox.square(
+                          dimension: 32,
+                          child: Center(
+                            child: Text(
+                              '${p.number}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ),
+              ],
             ),
-        ],
-      ),
+          ),
+        ),
+      ],
     ),
     bottomNavigationBar: toolbar(),
   );

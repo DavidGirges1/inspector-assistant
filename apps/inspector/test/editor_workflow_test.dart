@@ -21,7 +21,12 @@ class EditorStore extends SiteStore {
   Future<List<Photo>> photos(String pin) async =>
       opening == null ? [] : await opening!.future;
   @override
-  Future<void> save(String drawing, Pin pin, String note) async {
+  Future<void> save(
+    String drawing,
+    Pin pin,
+    String note, {
+    int? expectedRev,
+  }) async {
     final waiter = pending;
     if (waiter != null) await waiter.future;
     if (refuse || note == rejectNote) {
@@ -29,6 +34,25 @@ class EditorStore extends SiteStore {
     }
     saves.add(note);
   }
+
+  @override
+  Future<int?> pinRevision(String pinId) async => null;
+
+  @override
+  Future<void> saveEditorDraft({
+    required String drawing,
+    required Pin pin,
+    required String note,
+    bool awaitingCamera = false,
+  }) async {}
+
+  @override
+  Future<void> clearEditorDraft(String pinId) async {}
+
+  @override
+  Future<EditorDraft?> latestEditorDraft({
+    bool awaitingCameraOnly = false,
+  }) async => null;
 
   @override
   Future<List<DrawingEntry>> libraryEntries() async => [];

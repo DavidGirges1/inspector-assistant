@@ -1,0 +1,72 @@
+name: Release build (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel to build
+        type: choice
+        options: [web, android-private, android-play]
+        default: web
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Flutter 3.50.3
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.3-stable.tar.xz -o flutter.tar.xz
+          echo '2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce  flutter.tar.xz' | sha256sum --check -
+          tar xf flutter.tar.xz
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Build web release
+        if: ${{ inputs.channel == 'web' }}
+        run: |
+          python3 ops/release/publish_release.py web --output "$RUNNER_TEMP/inspector-web.zip"
+      - name: Build Android Play AAB
+        if: ${{ inputs.channel == 'android-play' }}
+        env:
+          INSPECTOR_KEYSTORE_PATH: ${{ secrets.INSPECTOR_KEYSTORE_PATH }}
+          INSPECTOR_KEYSTORE_PASSWORD: ${{ secrets.INSPECTOR_KEYSTORE_PASSWORD }}
+          INSPECTOR_KEY_ALIAS: ${{ secrets.INSPECTOR_KEY_ALIAS }}
+          INSPECTOR_KEY_PASSWORD: ${{ secrets.INSPECTOR_KEY_PASSWORD }}
+        run: |
+          cd apps/inspector && flutter pub get --enforce-lockfile
+          cd ../..
+          python3 ops/release/publish_release.py android-play --output-dir "$RUNNER_TEMP/play"
+      - name: Build Android Private APK
+        if: ${{ inputs.channel == 'android-private' }}
+        env:
+          INSPECTOR_KEYSTORE_PATH: ${{ secrets.INSPECTOR_KEYSTORE_PATH }}
+          INSPECTOR_KEYSTORE_PASSWORD: ${{ secrets.INSPECTOR_KEYSTORE_PASSWORD }}
+          INSPECTOR_KEY_ALIAS: ${{ secrets.INSPECTOR_KEY_ALIAS }}
+          INSPECTOR_KEY_PASSWORD: ${{ secrets.INSPECTOR_KEY_PASSWORD }}
+          INSPECTOR_UPDATE_AUTH_TOKEN: ${{ secrets.INSPECTOR_UPDATE_AUTH_TOKEN }}
+        run: |
+          cd apps/inspector && flutter pub get --enforce-lockfile
+          cd ../..
+          python3 ops/release/publish_release.py android-private \
+            --output-dir "$RUNNER_TEMP/private" \
+            --manifest-url "${{ vars.INSPECTOR_UPDATE_MANIFEST_URL }}" \
+            --apk-base-url "${{ vars.INSPECTOR_UPDATE_APK_BASE_URL }}" \
+            --allowed-host "${{ vars.INSPECTOR_UPDATE_ALLOWED_HOST }}" \
+            --pubkey-spki-file "${{ secrets.INSPECTOR_UPDATE_PUBKEY_SPKI_FILE }}" \
+            --privkey-pem-file "${{ secrets.INSPECTOR_UPDATE_PRIVKEY_PEM_FILE }}" \
+            --signing-cert-sha256 "${{ vars.INSPECTOR_SIGNING_CERT_SHA256 }}" \
+            --auth-token-env INSPECTOR_UPDATE_AUTH_TOKEN
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inspector-${{ inputs.channel }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/inspector-web.zip
+            ${{ runner.temp }}/inspector-web.receipt.json
+            ${{ runner.temp }}/play/*
+            ${{ runner.temp }}/private/*
+          retention-days: 14

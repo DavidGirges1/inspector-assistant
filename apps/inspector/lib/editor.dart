@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
@@ -13,12 +14,14 @@ class NoteEditor extends StatefulWidget {
     required this.pin,
     required this.recent,
     this.pickPhoto,
+    this.onSaved,
   });
   final SiteStore store;
   final String drawing;
   final Pin pin;
   final List<String> recent;
   final Future<XFile?> Function(ImageSource)? pickPhoto;
+  final VoidCallback? onSaved;
 
   @override
   State<NoteEditor> createState() => _NoteEditorState();
@@ -29,6 +32,7 @@ class _NoteEditorState extends State<NoteEditor> {
   final photos = <Photo>[];
   Future<void> writes = Future.value();
   int revision = 0, persistedRevision = 0;
+  int? _loadedRev;
   bool opening = true, busy = true, failed = false, showRecent = false;
   late bool hasSaved = widget.pin.note.isNotEmpty;
   late String lastDurableNote = widget.pin.note;
@@ -44,6 +48,7 @@ class _NoteEditorState extends State<NoteEditor> {
   Future<void> load() async {
     try {
       final existing = await widget.store.photos(widget.pin.id);
+      _loadedRev = await widget.store.pinRevision(widget.pin.id);
       if (!mounted) return;
       photos.addAll(existing);
       hasSaved = hasSaved || existing.isNotEmpty;
@@ -64,6 +69,19 @@ class _NoteEditorState extends State<NoteEditor> {
     super.dispose();
   }
 
+  Future<void> _persistDraft(String note, {bool awaitingCamera = false}) async {
+    try {
+      await widget.store.saveEditorDraft(
+        drawing: widget.drawing,
+        pin: widget.pin,
+        note: note,
+        awaitingCamera: awaitingCamera,
+      );
+    } catch (_) {
+      // Draft persistence is best-effort and must never mask primary saves.
+    }
+  }
+
   Future<void> save(String note) {
     final current = ++revision;
     setState(() {
@@ -74,8 +92,16 @@ class _NoteEditorState extends State<NoteEditor> {
     // the engineer confirms removal, even if the app is killed right now.
     if (note.trim().isEmpty && photos.isEmpty) return writes;
     writes = writes.then((_) async {
+      await _persistDraft(note);
       try {
-        await widget.store.save(widget.drawing, widget.pin, note);
+        await widget.store.save(
+          widget.drawing,
+          widget.pin,
+          note,
+          expectedRev: _loadedRev,
+        );
+        _loadedRev = (_loadedRev ?? 0) + 1;
+        widget.onSaved?.call();
         if (!mounted) return;
         setState(() {
           hasSaved = true;
@@ -83,6 +109,13 @@ class _NoteEditorState extends State<NoteEditor> {
           persistedRevision = current;
           if (revision == current) saveFailed = false;
         });
+      } on ConcurrentEditException {
+        if (mounted && revision == current) {
+          setState(() {
+            saveFailed = true;
+            actionError = 'This observation was changed in another tab. Close and reopen to review before overwriting.';
+          });
+        }
       } catch (_) {
         if (mounted && revision == current) setState(() => saveFailed = true);
       }
@@ -98,6 +131,13 @@ class _NoteEditorState extends State<NoteEditor> {
     });
     try {
       await change();
+    } on PlatformException catch (e) {
+      final code = e.code.toLowerCase();
+      if (code.contains('denied') || code.contains('permission')) {
+        actionError = 'Camera or photo access was denied. Enable permission in Settings, or choose an existing photo.';
+      } else {
+        actionError = 'Could not access the camera or photo library. You can retry or keep editing your note.';
+      }
     } catch (_) {
       actionError =
           'Change not saved. Check permissions and device storage, then retry.';
@@ -111,16 +151,29 @@ class _NoteEditorState extends State<NoteEditor> {
     lastDurableNote = text.text;
     persistedRevision = revision;
     saveFailed = false;
+    _loadedRev = (_loadedRev ?? 0) + 1;
+    widget.onSaved?.call();
   }
 
   Future<void> attach(ImageSource source) => action(() async {
+    // Persist the editor draft BEFORE opening Android's camera activity so
+    // process death cannot lose the note or target pin association.
+    await writes;
+    await _persistDraft(
+      text.text,
+      awaitingCamera: source == ImageSource.camera,
+    );
     final file =
         await (widget.pickPhoto?.call(source) ??
             ImagePicker().pickImage(
               source: source,
               requestFullMetadata: false,
             ));
-    if (file == null || !mounted) return;
+    if (file == null) {
+      await _persistDraft(text.text, awaitingCamera: false);
+      return;
+    }
+    if (!mounted) return;
     final photo = (id: const Uuid().v4(), bytes: await file.readAsBytes());
     await writes;
     await widget.store.saveWithPhoto(
@@ -129,6 +182,7 @@ class _NoteEditorState extends State<NoteEditor> {
       text.text,
       photo,
     );
+    await _persistDraft(text.text, awaitingCamera: false);
     if (!mounted) return;
     photos.add(photo);
     savedWithPhotoChange();
@@ -213,7 +267,8 @@ class _NoteEditorState extends State<NoteEditor> {
     final blank = text.text.trim().isEmpty && photos.isEmpty;
     if (delete || blank) {
       if (!hasSaved) {
-        Navigator.pop(context, 'discarded');
+        await widget.store.clearEditorDraft(widget.pin.id);
+        if (mounted) Navigator.pop(context, 'discarded');
         return;
       }
       if (!delete &&
@@ -237,7 +292,10 @@ class _NoteEditorState extends State<NoteEditor> {
     if (!hasSaved || lastDurableNote != text.text.trim() || saveFailed) {
       await save(text.text.trim());
     }
-    if (mounted && !saveFailed) Navigator.pop(context, 'saved');
+    if (mounted && !saveFailed) {
+      await widget.store.clearEditorDraft(widget.pin.id);
+      if (mounted) Navigator.pop(context, 'saved');
+    }
   });
 
   Future<bool> confirm(String question, String verb) async =>

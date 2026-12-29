@@ -1,7 +1,9 @@
 // Generated for a single static release. Never store request or user data here.
 const digestByPath = __INSPECTOR_ASSETS__;
+const shellVersion = '__INSPECTOR_VERSION__';
+const appVersion = '__INSPECTOR_APP_VERSION__';
 const prefix = 'inspector-shell:' + self.registration.scope + ':';
-const name = prefix + '__INSPECTOR_VERSION__';
+const name = prefix + shellVersion;
 const assetURLs = new Map(Object.entries(digestByPath).map(([path, digest]) =>
   [new URL(path, self.registration.scope).href, digest]));
 
@@ -29,7 +31,7 @@ self.addEventListener('install', event => {
   })());
 });
 
-// No skipWaiting: never switch releases under an open inspection.
+// No automatic skipWaiting: never switch releases under an open inspection.
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) {
@@ -37,6 +39,16 @@ self.addEventListener('activate', event => {
     }
     await self.clients.claim();
   })());
+});
+
+self.addEventListener('message', event => {
+  const data = event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  } else if (data.type === 'GET_VERSION' && event.ports && event.ports[0]) {
+    event.ports[0].postMessage({version: shellVersion, appVersion});
+  }
 });
 
 self.addEventListener('fetch', event => {

@@ -11,6 +11,7 @@ import re
 HERE = Path(__file__).resolve().parent
 BOOT_OFF = "/* inspector-release-offline */ false"
 BOOT_ON = "/* inspector-release-offline */ true"
+BOOT_TOKEN = re.compile(r"(/\* inspector-boot-token \*/ \x27)(?:__INSPECTOR_BOOT_TOKEN__|[a-f0-9]{64})(\x27)")
 ROOT_ASSETS = {
     "index.html", "manifest.json", "favicon.png", "version.json",
     "flutter_bootstrap.js", "flutter.js", "main.dart.js",
@@ -78,7 +79,12 @@ def seal(root):
     js = bootstrap.read_text(encoding="utf-8")
     if js.count(BOOT_OFF) + js.count(BOOT_ON) != 1:
         raise ValueError("build does not contain the Inspector Assistant bootstrap; rebuild the exact source")
-    sealed_bootstrap = js.replace(BOOT_OFF, BOOT_ON).encode("utf-8")
+    # Canonicalize any existing token to permit deterministic re-sealing. A
+    # second (full shell) hash still checks the actual, patched bootstrap.
+    normalized, n = BOOT_TOKEN.subn(r"\g<1>__INSPECTOR_BOOT_TOKEN__\g<2>", js.replace(BOOT_OFF, BOOT_ON))
+    if n != 1:
+        raise ValueError("build does not contain exactly one Inspector boot token; rebuild the exact source")
+    sealed_bootstrap = normalized.encode("utf-8")
     bundle_text_font(root)
     files = {}
     total = 0
@@ -110,17 +116,21 @@ def seal(root):
                 app_version = f"{v}+{b}" if b else str(v)
         except Exception:
             pass
-    encoded = json.dumps(files, sort_keys=True, separators=(",", ":"))
     template = (HERE / "offline" / "worker.js").read_text(encoding="utf-8")
+    boot_token = hashlib.sha256((json.dumps(files, sort_keys=True, separators=(",", ":")) + template).encode("utf-8")).hexdigest()
+    patched_bootstrap = BOOT_TOKEN.sub(r"\g<1>" + boot_token + r"\g<2>", normalized).encode("utf-8")
+    files["flutter_bootstrap.js"] = "sha256-" + base64.b64encode(hashlib.sha256(patched_bootstrap).digest()).decode("ascii")
+    total += len(patched_bootstrap) - len(sealed_bootstrap)
+    encoded = json.dumps(files, sort_keys=True, separators=(",", ":"))
     version = hashlib.sha256((encoded + template).encode("utf-8")).hexdigest()
     output = (
         template.replace("__INSPECTOR_ASSETS__", encoded)
         .replace("__INSPECTOR_VERSION__", version)
         .replace("__INSPECTOR_APP_VERSION__", app_version)
+        .replace("__INSPECTOR_BOOT_TOKEN__", boot_token)
     )
     # Only touch the disposable staging directory after the inventory fully validates.
-    if BOOT_OFF in js:
-        bootstrap.write_bytes(sealed_bootstrap)
+    bootstrap.write_bytes(patched_bootstrap)
     (root / "inspector-shell.js").write_text(output, encoding="utf-8")
     return len(files), total, version
 

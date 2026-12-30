@@ -2,6 +2,7 @@
 const digestByPath = __INSPECTOR_ASSETS__;
 const shellVersion = '__INSPECTOR_VERSION__';
 const appVersion = '__INSPECTOR_APP_VERSION__';
+const bootToken = '__INSPECTOR_BOOT_TOKEN__';
 const prefix = 'inspector-shell:' + self.registration.scope + ':';
 const name = prefix + shellVersion;
 const assetURLs = new Map(Object.entries(digestByPath).map(([path, digest]) =>
@@ -34,8 +35,13 @@ self.addEventListener('install', event => {
 // No automatic skipWaiting: never switch releases under an open inspection.
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    for (const key of await caches.keys()) {
-      if (key.startsWith(prefix) && key !== name) await caches.delete(key);
+    // Natural browser activation proves no prior controlled clients remain.
+    // If a newer installation is in progress, defer cache cleanup rather than
+    // deleting that installer's staging cache. A later activation cleans it.
+    if (!self.registration.installing && !self.registration.waiting) {
+      for (const key of await caches.keys()) {
+        if (key.startsWith(prefix) && key !== name) await caches.delete(key);
+      }
     }
     await self.clients.claim();
   })());
@@ -44,10 +50,10 @@ self.addEventListener('activate', event => {
 self.addEventListener('message', event => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
-  if (data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
-  } else if (data.type === 'GET_VERSION' && event.ports && event.ports[0]) {
-    event.ports[0].postMessage({version: shellVersion, appVersion});
+  // Never honor the legacy SKIP_WAITING command, even from old installed
+  // Inspector code. Only natural activation can safely drain suspended tabs.
+  if (data.type === 'GET_VERSION' && event.ports && event.ports[0]) {
+    event.ports[0].postMessage({version: shellVersion, appVersion, bootToken});
   }
 });
 

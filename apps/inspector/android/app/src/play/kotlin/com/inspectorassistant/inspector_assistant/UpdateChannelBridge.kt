@@ -73,14 +73,24 @@ class UpdateChannelBridge(
         eventSink = null
     }
 
+    fun onUpdateActivityResult(code: Int, result: Int) {
+        if (code != requestCode || result == Activity.RESULT_OK) return
+        eventSink?.success(mapOf("type" to if (result == Activity.RESULT_CANCELED) "play_canceled" else "play_failed"))
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getInstalledInfo" -> result.success(installedInfo())
             "playCheckForUpdate" -> checkPlayUpdate(result)
             "playStartFlexibleUpdate" -> startFlexibleUpdate(result)
             "playCompleteUpdate" -> {
+                if (!activity.hasWindowFocus()) {
+                    result.error("PLAY_INSTALL_FAILED", "Return to the app before installing.", null)
+                    return
+                }
                 appUpdateManager.completeUpdate()
-                result.success(null)
+                    .addOnSuccessListener { result.success(null) }
+                    .addOnFailureListener { result.error("PLAY_INSTALL_FAILED", "Google Play could not complete the update. Try again.", null) }
             }
             else -> result.notImplemented()
         }
@@ -127,6 +137,10 @@ class UpdateChannelBridge(
                 when {
                     info.installStatus() == InstallStatus.DOWNLOADED ->
                         result.success(mapOf("state" to "downloaded"))
+                    info.installStatus() == InstallStatus.PENDING ||
+                        info.installStatus() == InstallStatus.DOWNLOADING ||
+                        info.installStatus() == InstallStatus.INSTALLING ->
+                        result.success(mapOf("state" to "downloading"))
                     info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
                         info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) ->
                         result.success(
@@ -135,12 +149,14 @@ class UpdateChannelBridge(
                                 "availableVersionCode" to info.availableVersionCode(),
                             ),
                         )
-                    else -> result.success(mapOf("state" to "none"))
+                    info.updateAvailability() == UpdateAvailability.UPDATE_NOT_AVAILABLE ->
+                        result.success(mapOf("state" to "none"))
+                    else -> result.error("PLAY_CHECK_UNAVAILABLE", "Google Play update status is unavailable.", null)
                 }
             }
             .addOnFailureListener {
-                // Play Store unavailable or offline; never block field work.
-                result.success(mapOf("state" to "none"))
+                // Offline/store failure is not proof that no update exists.
+                result.error("PLAY_CHECK_UNAVAILABLE", "Google Play could not check for updates.", null)
             }
     }
 
@@ -154,13 +170,12 @@ class UpdateChannelBridge(
                     return@addOnSuccessListener
                 }
                 val options = AppUpdateOptions.newBuilder(AppUpdateType.FLEXIBLE).build()
-                val started = appUpdateManager.startUpdateFlowForResult(
-                    info,
-                    activity,
-                    options,
-                    requestCode,
-                )
-                result.success(started)
+                try {
+                    val started = appUpdateManager.startUpdateFlowForResult(info, activity, options, requestCode)
+                    result.success(started)
+                } catch (_: Exception) {
+                    result.success(false)
+                }
             }
             .addOnFailureListener { result.success(false) }
     }

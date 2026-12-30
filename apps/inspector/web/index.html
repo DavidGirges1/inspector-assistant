@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -17,6 +17,7 @@
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
+  <meta name="theme-color" content="#ffffff">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="Record site observations on structural drawings.">
 
@@ -44,7 +45,18 @@
   <title>Inspector Assistant</title>
   <link rel="manifest" href="manifest.json">
 </head>
-<body>
+<body style="margin:0;background:#f5f7f9;color:#172e3c;font-family:system-ui,sans-serif">
+  <div id="inspection-start" role="status" style="position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center">
+    <img src="icons/Icon-192.png" alt="" width="48" height="48">
+    <span>Opening Inspector Assistant…</span>
+    <button id="inspection-retry" type="button" hidden style="padding:12px 18px;background:#17528a;color:white;border:0;border-radius:6px;font:inherit;cursor:pointer">Try again</button>
+  </div>
+  <noscript><p style="position:relative;background:white;padding:16px">Inspector Assistant needs JavaScript to open your local drawing workspace.</p></noscript>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      document.getElementById('inspection-start')?.remove();
+    }, { once: true });
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

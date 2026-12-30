@@ -5,8 +5,20 @@ on:
       channel:
         description: Release channel to build
         type: choice
-        options: [web, android-private, android-play]
+        options: [web, android-private, android-play, github-pilot]
         default: web
+      previous_name:
+        description: Expected current public pilot version name (github-pilot only)
+        type: string
+        default: '1.0.2'
+      previous_code:
+        description: Expected current public pilot versionCode (github-pilot only)
+        type: string
+        default: '4'
+      release_notes:
+        description: Reviewed change summary (required for github-pilot)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -14,7 +26,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,18 +61,65 @@ jobs:
           INSPECTOR_KEY_ALIAS: ${{ secrets.INSPECTOR_KEY_ALIAS }}
           INSPECTOR_KEY_PASSWORD: ${{ secrets.INSPECTOR_KEY_PASSWORD }}
           INSPECTOR_UPDATE_AUTH_TOKEN: ${{ secrets.INSPECTOR_UPDATE_AUTH_TOKEN }}
+          MANIFEST_URL: ${{ vars.INSPECTOR_UPDATE_MANIFEST_URL }}
+          APK_BASE_URL: ${{ vars.INSPECTOR_UPDATE_APK_BASE_URL }}
+          ALLOWED_HOSTS: ${{ vars.INSPECTOR_UPDATE_ALLOWED_HOST }}
+          PUBLIC_KEY_FILE: ${{ secrets.INSPECTOR_UPDATE_PUBKEY_SPKI_FILE }}
+          PRIVATE_KEY_FILE: ${{ secrets.INSPECTOR_UPDATE_PRIVKEY_PEM_FILE }}
+          SIGNING_CERT: ${{ vars.INSPECTOR_SIGNING_CERT_SHA256 }}
         run: |
           cd apps/inspector && flutter pub get --enforce-lockfile
           cd ../..
           python3 ops/release/publish_release.py android-private \
             --output-dir "$RUNNER_TEMP/private" \
-            --manifest-url "${{ vars.INSPECTOR_UPDATE_MANIFEST_URL }}" \
-            --apk-base-url "${{ vars.INSPECTOR_UPDATE_APK_BASE_URL }}" \
-            --allowed-host "${{ vars.INSPECTOR_UPDATE_ALLOWED_HOST }}" \
-            --pubkey-spki-file "${{ secrets.INSPECTOR_UPDATE_PUBKEY_SPKI_FILE }}" \
-            --privkey-pem-file "${{ secrets.INSPECTOR_UPDATE_PRIVKEY_PEM_FILE }}" \
-            --signing-cert-sha256 "${{ vars.INSPECTOR_SIGNING_CERT_SHA256 }}" \
+            --manifest-url "$MANIFEST_URL" \
+            --apk-base-url "$APK_BASE_URL" \
+            --allowed-host "$ALLOWED_HOSTS" \
+            --pubkey-spki-file "$PUBLIC_KEY_FILE" \
+            --privkey-pem-file "$PRIVATE_KEY_FILE" \
+            --signing-cert-sha256 "$SIGNING_CERT" \
             --auth-token-env INSPECTOR_UPDATE_AUTH_TOKEN
+      - name: Install public release verifier dependency
+        if: ${{ inputs.channel == 'github-pilot' }}
+        run: |
+          if ! /usr/bin/python3 -c 'import cryptography'; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-cryptography
+          fi
+          /usr/bin/python3 -c 'import cryptography'
+      - name: Verify and stage public pilot (no publishing)
+        if: ${{ inputs.channel == 'github-pilot' }}
+        env:
+          INSPECTOR_KEYSTORE_B64: ${{ secrets.INSPECTOR_ANDROID_KEYSTORE_B64 }}
+          INSPECTOR_KEYSTORE_PASSWORD: ${{ secrets.INSPECTOR_KEYSTORE_PASSWORD }}
+          INSPECTOR_KEY_ALIAS: ${{ secrets.INSPECTOR_KEY_ALIAS }}
+          INSPECTOR_KEY_PASSWORD: ${{ secrets.INSPECTOR_KEY_PASSWORD }}
+          INSPECTOR_UPDATE_P256_PEM_B64: ${{ secrets.INSPECTOR_UPDATE_P256_PEM_B64 }}
+          PREVIOUS_NAME: ${{ inputs.previous_name }}
+          PREVIOUS_CODE: ${{ inputs.previous_code }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          # Path-only secrets cannot provision a fresh GitHub runner. The owner
+          # must provision the EXISTING production identities, never new keys.
+          for name in INSPECTOR_KEYSTORE_B64 INSPECTOR_UPDATE_P256_PEM_B64 INSPECTOR_KEYSTORE_PASSWORD INSPECTOR_KEY_ALIAS INSPECTOR_KEY_PASSWORD RELEASE_NOTES; do
+            if [ -z "${!name}" ]; then echo "Missing required release input: $name"; exit 1; fi
+          done
+          (cd ops/release && /usr/bin/python3 -B -m unittest -v test_pilot_checks.py test_public_web.py)
+          umask 077
+          signing="$(mktemp -d "$RUNNER_TEMP/inspector-signing.XXXXXXXX")"
+          trap 'rm -rf -- "$signing"' EXIT
+          printf '%s' "$INSPECTOR_KEYSTORE_B64" | base64 --decode > "$signing/release.jks"
+          printf '%s' "$INSPECTOR_UPDATE_P256_PEM_B64" | base64 --decode > "$signing/manifest.pem"
+          unset INSPECTOR_KEYSTORE_B64 INSPECTOR_UPDATE_P256_PEM_B64
+          export INSPECTOR_KEYSTORE_PATH="$signing/release.jks"
+          PYTHONPATH=ops/release /usr/bin/python3 -B -c 'from pilot_checks import SPKI; print(SPKI)' > "$signing/public.spki.b64"
+          /usr/bin/python3 ops/release/publish_release.py github-pilot \
+            --output-dir "$RUNNER_TEMP/pilot" \
+            --pubkey-spki-file "$signing/public.spki.b64" \
+            --privkey-pem-file "$signing/manifest.pem" \
+            --previous-name "$PREVIOUS_NAME" --previous-code "$PREVIOUS_CODE" \
+            --release-notes "$RELEASE_NOTES"
       - uses: actions/upload-artifact@v4
         with:
           name: inspector-${{ inputs.channel }}-${{ github.sha }}
@@ -69,4 +128,6 @@ jobs:
             ${{ runner.temp }}/inspector-web.receipt.json
             ${{ runner.temp }}/play/*
             ${{ runner.temp }}/private/*
+            ${{ runner.temp }}/pilot/*
+          if-no-files-found: error
           retention-days: 14

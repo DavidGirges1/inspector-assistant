@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <title>Inspector Assistant</title>
+  <desc>A floor-plan corner and an observation pin on a blueprint-blue tile.</desc>
+  <rect width="100" height="100" rx="18" fill="#17528a"/>
+  <path d="M68 23H23V76H46M23 54H39" fill="none" stroke="#b9d9eb"
+        stroke-width="5" stroke-linecap="square" stroke-linejoin="round"/>
+  <path d="M65 79C60 72 45 57 45 47C45 35 54 28 65 28C76 28 85 35 85 47C85 57 70 72 65 79Z"
+        fill="#fff"/>
+  <circle cx="65" cy="47" r="7.5" fill="#17528a"/>
+</svg>

@@ -1,7 +1,7 @@
 name: inspector_assistant
 description: Offline structural inspections and drawing-based site notes.
 publish_to: none
-version: 1.0.2+4
+version: 1.0.3+5
 environment:
   sdk: ^3.14.0
   flutter: '>=3.50.0'
@@ -31,3 +31,8 @@ flutter:
     - assets/training-sheet.pdf
     - assets/report/DejaVuSans.ttf
     - assets/report/FONT-LICENSE.txt
+  fonts:
+    # Reuse the licensed report font for offline fallback in engineer-entered text.
+    - family: InspectorFallback
+      fonts:
+        - asset: assets/report/DejaVuSans.ttf

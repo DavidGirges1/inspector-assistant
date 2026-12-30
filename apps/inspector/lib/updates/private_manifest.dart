@@ -26,6 +26,17 @@ class PrivateReleaseManifest {
   final String signingCertSha256;
   final String releaseNotes;
 
+  /// A version must bind its exact immutable APK, not merely its version code.
+  bool sameArtifactAs(PrivateReleaseManifest other) =>
+      packageId == other.packageId &&
+      channel == other.channel &&
+      versionCode == other.versionCode &&
+      versionName == other.versionName &&
+      minAndroidSdk == other.minAndroidSdk &&
+      byteLength == other.byteLength &&
+      sha256 == other.sha256 &&
+      signingCertSha256 == other.signingCertSha256;
+
   /// Normalizes a SHA-256 hex fingerprint (strips colons/whitespace, lowercase).
   static String normalizeFingerprint(String raw) =>
       raw.replaceAll(RegExp(r'[\s:]'), '').toLowerCase();
@@ -41,6 +52,7 @@ class PrivateReleaseManifest {
     required int deviceAndroidSdk,
     required String expectedSigningCertSha256,
     required Set<String> allowedHosts,
+    bool allowInstalledVersion = false,
   }) {
     final dynamic decoded;
     try {
@@ -85,7 +97,10 @@ class PrivateReleaseManifest {
       );
     }
     final versionCode = reqInt('versionCode');
-    if (versionCode <= installedVersionCode) {
+    if (versionCode < installedVersionCode ||
+        (versionCode == installedVersionCode && !allowInstalledVersion) ||
+        versionCode < 1 ||
+        versionCode > 2100000000) {
       throw FormatException(
         'Update version $versionCode is not newer than installed $installedVersionCode.',
       );
@@ -95,6 +110,8 @@ class PrivateReleaseManifest {
     if (apkUrl == null ||
         apkUrl.scheme != 'https' ||
         apkUrl.host.isEmpty ||
+        apkUrl.userInfo.isNotEmpty ||
+        apkUrl.hasFragment ||
         !allowedHosts.contains(apkUrl.host.toLowerCase())) {
       throw const FormatException(
         'Update download URL must use HTTPS on an approved host.',
@@ -115,7 +132,8 @@ class PrivateReleaseManifest {
       throw const FormatException('Update signing fingerprint is malformed.');
     }
     final expectedNorm = normalizeFingerprint(expectedSigningCertSha256);
-    if (expectedNorm.isNotEmpty && signingCertSha256 != expectedNorm) {
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(expectedNorm) ||
+        signingCertSha256 != expectedNorm) {
       throw const FormatException(
         'Update signing certificate does not match the installed app.',
       );

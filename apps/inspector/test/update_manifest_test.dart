@@ -96,6 +96,8 @@ void main() {
 
   test('accepts GitHub Releases HTTPS URL when allowlisted', () {
     final gh = validManifest()
+      ..['versionCode'] = 4
+      ..['versionName'] = '1.0.2'
       ..['apkUrl'] =
           'https://github.com/DavidGirges1/inspector-assistant/releases/download/v1.0.2/inspector-assistant-private-1.0.2+4.apk';
     final parsed = PrivateReleaseManifest.parseAndValidate(
@@ -108,6 +110,7 @@ void main() {
       allowedHosts: {'github.com', 'objects.githubusercontent.com'},
     );
     expect(parsed.apkUrl.host, 'github.com');
+    expect(parsed.versionCode, 4);
 
     // Rejected when host is not allowlisted.
     expect(() => validate(gh), throwsFormatException);

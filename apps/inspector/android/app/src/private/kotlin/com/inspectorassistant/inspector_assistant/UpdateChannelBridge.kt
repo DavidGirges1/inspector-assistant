@@ -23,13 +23,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.KeyFactory
 import java.security.KeyStore
-import java.security.MessageDigest
-import java.security.Signature
+import java.util.Locale
 import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
-import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -37,7 +33,7 @@ import javax.net.ssl.TrustManagerFactory
 
 /**
  * Private standalone APK updater bridge:
- * - HTTPS only, no cross-host redirects, strict timeouts
+ * - HTTPS only, explicitly approved redirect hosts, strict timeouts
  * - ECDSA P-256 (SHA256withECDSA) manifest signature verification
  * - Disk space check before download (2x APK + 32 MiB margin)
  * - Streaming SHA-256 + exact byte length verification
@@ -55,6 +51,12 @@ class UpdateChannelBridge(
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
+    @Volatile private var disposed = false
+    private data class VerifiedDownload(val file: File, val artifact: PrivateUpdateArtifact)
+    // Only the exact receipt produced on this bridge can open the installer.
+    // A cached APK can be recovered only by verifying it again against a fresh
+    // signed release manifest.
+    private var verifiedDownload: VerifiedDownload? = null
 
     fun register() {
         methodChannel.setMethodCallHandler(this)
@@ -69,11 +71,23 @@ class UpdateChannelBridge(
     }
 
     fun dispose() {
+        disposed = true
         executor.shutdownNow()
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
         eventSink = null
     }
+
+    // This flavor has no Play update consent activity.
+    fun onUpdateActivityResult(requestCode: Int, resultCode: Int) = Unit
+
+    private fun artifactFrom(call: MethodCall) = PrivateUpdateArtifact(
+        call.argument<Number>("expectedBytes")?.toLong() ?: -1L,
+        call.argument<String>("expectedSha256")?.lowercase(Locale.ROOT) ?: "",
+        call.argument<String>("expectedPackageId") ?: "",
+        call.argument<Number>("expectedVersionCode")?.toLong() ?: -1L,
+        call.argument<String>("expectedSigningCertSha256")?.lowercase(Locale.ROOT) ?: "",
+    )
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -90,24 +104,18 @@ class UpdateChannelBridge(
                 result.success(verifyEcdsa(payload, sigB64, pubB64))
             }
             "downloadAndVerifyApk" -> {
+                val artifact = try { artifactFrom(call) } catch (e: Exception) {
+                    result.error("UPDATE_DOWNLOAD_FAILED", e.message, null)
+                    return
+                }
                 val url = call.argument<String>("url") ?: ""
-                val authToken = call.argument<String>("authToken") ?: ""
-                val expectedBytes = (call.argument<Number>("expectedBytes"))?.toLong() ?: -1L
-                val expectedSha = call.argument<String>("expectedSha256")?.lowercase() ?: ""
-                val expectedPkg = call.argument<String>("expectedPackageId") ?: ""
-                val expectedCode = (call.argument<Number>("expectedVersionCode"))?.toLong() ?: -1L
-                val expectedCert = call.argument<String>("expectedSigningCertSha256")?.lowercase() ?: ""
+                val token = call.argument<String>("authToken") ?: ""
+                val authOrigin = call.argument<String>("authOrigin") ?: ""
                 val pinnedCaPem = call.argument<String>("pinnedCaPem") ?: ""
                 val allowedHosts = call.argument<List<String>>("allowedHosts")
-                    ?.map { it.trim().lowercase() }
-                    ?.filter { it.isNotEmpty() }
-                    ?.toSet()
-                    ?: emptySet()
+                    ?.map { it.trim().lowercase(Locale.ROOT) }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
                 executor.execute {
-                    downloadAndVerify(
-                        url, authToken, expectedBytes, expectedSha,
-                        expectedPkg, expectedCode, expectedCert, pinnedCaPem, allowedHosts, result,
-                    )
+                    downloadAndVerify(url, token, authOrigin, artifact, pinnedCaPem, allowedHosts, result)
                 }
             }
             "canRequestPackageInstalls" -> {
@@ -124,7 +132,12 @@ class UpdateChannelBridge(
                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:${activity.packageName}"),
                     )
-                    activity.startActivity(intent)
+                    try {
+                        activity.startActivity(intent)
+                    } catch (_: Exception) {
+                        result.error("INSTALLER_ERROR", "Android install permission settings could not be opened.", null)
+                        return
+                    }
                 }
                 result.success(null)
             }
@@ -134,7 +147,11 @@ class UpdateChannelBridge(
                     result.error("INVALID_PATH", "Update APK path is missing.", null)
                     return
                 }
-                launchInstaller(filePath, result)
+                val artifact = try { artifactFrom(call) } catch (e: Exception) {
+                    result.error("UPDATE_REVALIDATE_FAILED", e.message, null)
+                    return
+                }
+                executor.execute { launchInstaller(filePath, artifact, result) }
             }
             else -> result.notImplemented()
         }
@@ -156,10 +173,10 @@ class UpdateChannelBridge(
             info.versionCode.toLong()
         }
         val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+            info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()
         } else {
             @Suppress("DEPRECATION")
-            info.signatures?.firstOrNull()?.toByteArray()
+            info.signatures?.singleOrNull()?.toByteArray()
         }
         return mapOf(
             "packageId" to pkgName,
@@ -167,7 +184,7 @@ class UpdateChannelBridge(
             "versionName" to (info.versionName ?: ""),
             "versionCode" to versionCode,
             "sdkInt" to Build.VERSION.SDK_INT,
-            "signingCertSha256" to (certBytes?.let(::sha256Hex) ?: ""),
+            "signingCertSha256" to (certBytes?.let { PrivateUpdateArtifact.hex(PrivateUpdateArtifact.newDigest().digest(it)) } ?: ""),
         )
     }
 
@@ -180,35 +197,37 @@ class UpdateChannelBridge(
     }
 
     private fun verifyEcdsa(payload: ByteArray, sigB64: String, pubSpkiB64: String): Boolean = try {
-        val pubDer = Base64.decode(pubSpkiB64, Base64.DEFAULT)
-        val sigBytes = Base64.decode(sigB64, Base64.DEFAULT)
-        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(pubDer))
-        val verifier = Signature.getInstance("SHA256withECDSA")
-        verifier.initVerify(key)
-        verifier.update(payload)
-        verifier.verify(sigBytes)
-    } catch (_: Exception) {
-        false
-    }
+        PrivateUpdateArtifact.verifyManifest(payload, Base64.decode(sigB64, Base64.DEFAULT),
+            Base64.decode(pubSpkiB64, Base64.DEFAULT))
+    } catch (_: Exception) { false }
 
     private fun buildSslContext(pinnedCaPem: String): SSLContext? {
         if (pinnedCaPem.isBlank()) return null
         val cf = CertificateFactory.getInstance("X.509")
-        val cert = cf.generateCertificate(
-            ByteArrayInputStream(pinnedCaPem.toByteArray(Charsets.UTF_8)),
-        ) as X509Certificate
+        val anchors = cf.generateCertificates(ByteArrayInputStream(pinnedCaPem.toByteArray(Charsets.UTF_8)))
+        if (anchors.isEmpty()) throw SecurityException("Invalid pinned update CA.")
         val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
             load(null, null)
-            setCertificateEntry("inspector_update_ca", cert)
+            anchors.forEachIndexed { index, cert -> setCertificateEntry("inspector_update_ca_$index", cert) }
         }
         val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         tmf.init(ks)
         return SSLContext.getInstance("TLS").apply { init(null, tmf.trustManagers, null) }
     }
 
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
+    private fun verifyInstalled(artifact: PrivateUpdateArtifact) {
+        val installed = installedInfo()
+        artifact.verifyInstalled(installed["packageId"] as String,
+            installed["versionCode"] as Long, installed["signingCertSha256"] as String)
+    }
+
+    private fun authorizedUrl(url: URL, allowedHosts: Set<String>): Boolean =
+        url.protocol == "https" && url.userInfo == null && url.ref == null &&
+            allowedHosts.contains(url.host.lowercase(Locale.ROOT))
+
+    private fun sameOrigin(a: URL, b: URL) = a.protocol == b.protocol &&
+        a.host.equals(b.host, ignoreCase = true) &&
+        (if (a.port == -1) a.defaultPort else a.port) == (if (b.port == -1) b.defaultPort else b.port)
 
     private fun postProgress(downloaded: Long, total: Long) {
         mainHandler.post {
@@ -225,183 +244,167 @@ class UpdateChannelBridge(
     private fun downloadAndVerify(
         urlString: String,
         authToken: String,
-        expectedBytes: Long,
-        expectedSha256: String,
-        expectedPackageId: String,
-        expectedVersionCode: Long,
-        expectedSigningCertSha256: String,
+        authOrigin: String,
+        artifact: PrivateUpdateArtifact,
         pinnedCaPem: String,
         allowedHosts: Set<String>,
         result: MethodChannel.Result,
     ) {
-        val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
-        val tempFile = File(updatesDir, "pending-update.apk.part")
+        verifiedDownload = null
+        val updatesDir = File(activity.cacheDir, "updates")
+        // Android's archive parser may expect an .apk suffix. Never expose
+        // this incomplete file to the installer.
+        val tempFile = File(updatesDir, "pending-update.part.apk")
         val finalFile = File(updatesDir, "pending-update.apk")
-        tempFile.delete()
         var conn: HttpURLConnection? = null
         try {
-            if (expectedBytes <= 0 || expectedSha256.length != 64) {
-                throw IllegalArgumentException("Invalid expected artifact metadata.")
+            if ((!updatesDir.isDirectory && !updatesDir.mkdirs()) ||
+                updatesDir.canonicalFile != File(activity.cacheDir.canonicalFile, "updates")) {
+                throw IllegalStateException("Private update cache is unavailable.")
+            }
+            tempFile.delete()
+            File(updatesDir, "pending-update.apk.part").delete() // retired partial filename
+            verifyInstalled(artifact)
+            var currentUrl = URL(urlString)
+            if (!authorizedUrl(currentUrl, allowedHosts)) throw SecurityException("Update URL is not approved.")
+            // Process death or a canceled installer can leave a valid local
+            // download. Reuse it only after full verification, not by filename.
+            if (finalFile.isFile) {
+                try {
+                    artifact.verifyFile(finalFile)
+                    verifyApkArchive(finalFile, artifact)
+                    verifiedDownload = VerifiedDownload(finalFile.canonicalFile, artifact)
+                    mainHandler.post { if (!disposed) result.success(finalFile.absolutePath) }
+                    return
+                } catch (_: Exception) { finalFile.delete() }
             }
             val freeBytes = StatFs(updatesDir.absolutePath).availableBytes
-            val requiredBytes = expectedBytes * 2 + 32L * 1024L * 1024L
-            if (freeBytes < requiredBytes) {
-                throw IllegalStateException("Not enough free storage to download this update safely.")
-            }
-            var currentUrl = URL(urlString)
-            val initialHost = currentUrl.host.lowercase()
+            val requiredBytes = artifact.bytes * 2 + 32L * 1024L * 1024L
+            if (freeBytes < requiredBytes) throw IllegalStateException("Not enough free storage to download this update safely.")
             val sslCtx = buildSslContext(pinnedCaPem)
-            val effectiveAllowed = if (allowedHosts.isEmpty()) setOf(initialHost) else allowedHosts
-            var opened: HttpsURLConnection? = null
+            val tokenOrigin = if (authToken.isNotBlank()) URL(authOrigin) else null
             for (hop in 0..5) {
-                if (currentUrl.protocol != "https") {
-                    throw SecurityException("Only HTTPS update downloads are permitted.")
-                }
-                if (!effectiveAllowed.contains(currentUrl.host.lowercase())) {
-                    throw SecurityException("Update redirect host is not approved: ${currentUrl.host}.")
-                }
+                if (!authorizedUrl(currentUrl, allowedHosts)) throw SecurityException("Update redirect host is not approved.")
                 val candidate = (currentUrl.openConnection() as HttpsURLConnection).apply {
                     instanceFollowRedirects = false
                     connectTimeout = 10_000
                     readTimeout = 20_000
                     requestMethod = "GET"
                     setRequestProperty("Cache-Control", "no-store")
-                    if (authToken.isNotBlank() && currentUrl.host.lowercase() == initialHost) {
+                    if (tokenOrigin != null && sameOrigin(currentUrl, tokenOrigin)) {
                         setRequestProperty("Authorization", "Bearer $authToken")
                     }
                     sslCtx?.let { sslSocketFactory = it.socketFactory }
                 }
+                conn = candidate
                 val code = candidate.responseCode
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                if (code in listOf(301, 302, 303, 307, 308)) {
                     val loc = candidate.getHeaderField("Location")
                     candidate.disconnect()
-                    if (loc.isNullOrBlank()) {
-                        throw IllegalStateException("Update server returned redirect without Location.")
-                    }
+                    conn = null
+                    if (loc.isNullOrBlank()) throw IllegalStateException("Update redirect was incomplete.")
                     currentUrl = URL(currentUrl, loc)
                     continue
                 }
-                if (code != HttpURLConnection.HTTP_OK) {
-                    candidate.disconnect()
-                    throw IllegalStateException("Update server returned HTTP $code.")
-                }
-                opened = candidate
+                if (code != HttpURLConnection.HTTP_OK) throw IllegalStateException("Update service returned HTTP $code.")
                 break
             }
-            conn = opened ?: throw SecurityException("Update download exceeded redirect limit.")
-            val digest = MessageDigest.getInstance("SHA-256")
+            val response = conn ?: throw SecurityException("Update download exceeded redirect limit.")
+            val digest = PrivateUpdateArtifact.newDigest()
             var total = 0L
             var lastEmit = 0L
             val buffer = ByteArray(64 * 1024)
-            conn.inputStream.use { input ->
+            response.inputStream.use { input ->
                 FileOutputStream(tempFile).use { output ->
                     while (true) {
+                        if (disposed || Thread.currentThread().isInterrupted) throw InterruptedException("Update download interrupted.")
                         val read = input.read(buffer)
                         if (read < 0) break
                         total += read
-                        if (total > expectedBytes) {
-                            throw SecurityException("Downloaded file exceeded declared size.")
-                        }
+                        if (total > artifact.bytes) throw SecurityException("Downloaded file exceeded declared size.")
                         digest.update(buffer, 0, read)
                         output.write(buffer, 0, read)
                         val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 120 || total == expectedBytes) {
+                        if (now - lastEmit >= 120 || total == artifact.bytes) {
                             lastEmit = now
-                            postProgress(total, expectedBytes)
+                            postProgress(total, artifact.bytes)
                         }
                     }
                     output.fd.sync()
                 }
             }
-            if (total != expectedBytes) {
-                throw SecurityException("Downloaded update was incomplete ($total of $expectedBytes bytes).")
+            if (total != artifact.bytes || PrivateUpdateArtifact.hex(digest.digest()) != artifact.sha256) {
+                throw SecurityException("Downloaded update did not match the signed size and checksum.")
             }
-            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (actualSha != expectedSha256) {
-                throw SecurityException("Downloaded update SHA-256 verification failed.")
-            }
-            verifyApkArchive(tempFile, expectedPackageId, expectedVersionCode, expectedSigningCertSha256)
-            finalFile.delete()
-            if (!tempFile.renameTo(finalFile)) {
-                tempFile.copyTo(finalFile, overwrite = true)
-                tempFile.delete()
-            }
-            mainHandler.post { result.success(finalFile.absolutePath) }
+            verifyApkArchive(tempFile, artifact)
+            // Both files are on the same app-private volume. Do not publish a
+            // partially copied APK or fall back to an unverified file.
+            if (!tempFile.renameTo(finalFile)) throw IllegalStateException("Could not retain the verified update.")
+            verifiedDownload = VerifiedDownload(finalFile.canonicalFile, artifact)
+            mainHandler.post { if (!disposed) result.success(finalFile.absolutePath) }
         } catch (e: Exception) {
             tempFile.delete()
             finalFile.delete()
-            mainHandler.post {
-                result.error(
-                    "UPDATE_DOWNLOAD_FAILED",
-                    e.message ?: "Update download failed.",
-                    null,
-                )
-            }
+            verifiedDownload = null
+            mainHandler.post { if (!disposed) result.error("UPDATE_DOWNLOAD_FAILED", e.message ?: "Update download failed.", null) }
         } finally {
             conn?.disconnect()
         }
     }
 
-    private fun verifyApkArchive(
-        apkFile: File,
-        expectedPackageId: String,
-        expectedVersionCode: Long,
-        expectedSigningCertSha256: String,
-    ) {
+    private fun verifyApkArchive(apkFile: File, artifact: PrivateUpdateArtifact) {
         val pm = activity.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
-        } else {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else {
             @Suppress("DEPRECATION")
             PackageManager.GET_SIGNATURES
         }
         val pkg = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
             ?: throw SecurityException("Downloaded file is not a valid Android APK.")
-        if (pkg.packageName != expectedPackageId) {
-            throw SecurityException("APK package ID mismatch: ${pkg.packageName}.")
-        }
-        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            pkg.longVersionCode
-        } else {
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkg.longVersionCode else {
             @Suppress("DEPRECATION")
             pkg.versionCode.toLong()
         }
-        if (versionCode != expectedVersionCode) {
-            throw SecurityException("APK versionCode mismatch: $versionCode.")
-        }
-        val certs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            pkg.signingInfo?.apkContentsSigners?.map { sha256Hex(it.toByteArray()) } ?: emptyList()
-        } else {
+        val signers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkg.signingInfo?.apkContentsSigners else {
             @Suppress("DEPRECATION")
-            pkg.signatures?.map { sha256Hex(it.toByteArray()) } ?: emptyList()
+            pkg.signatures
         }
-        if (expectedSigningCertSha256.isNotBlank() && !certs.contains(expectedSigningCertSha256)) {
-            throw SecurityException("APK signing certificate does not match expected key.")
-        }
+        val certs = signers?.map { PrivateUpdateArtifact.hex(PrivateUpdateArtifact.newDigest().digest(it.toByteArray())) }
+            ?.toTypedArray() ?: emptyArray()
+        artifact.verifyArchiveIdentity(pkg.packageName, versionCode, certs)
     }
 
-    private fun launchInstaller(filePath: String, result: MethodChannel.Result) {
+    private fun launchInstaller(filePath: String, artifact: PrivateUpdateArtifact, result: MethodChannel.Result) {
+        val receipt = verifiedDownload
         try {
-            val file = File(filePath)
-            val updatesDir = File(activity.cacheDir, "updates").canonicalFile
-            if (!file.exists() || !file.canonicalFile.startsWith(updatesDir)) {
-                result.error("INVALID_FILE", "Verified update APK was not found.", null)
-                return
+            val expected = File(activity.cacheDir, "updates/pending-update.apk").canonicalFile
+            if (receipt == null || receipt.file != expected || File(filePath).canonicalFile != expected ||
+                !receipt.artifact.sameArtifact(artifact)) {
+                throw SecurityException("The verified update changed. Download the current update again.")
             }
-            val uri = FileProvider.getUriForFile(
-                activity,
-                "${activity.packageName}.update_file_provider",
-                file,
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            verifyInstalled(artifact)
+            artifact.verifyFile(expected)
+            verifyApkArchive(expected, artifact)
+            mainHandler.post {
+                if (disposed) return@post
+                try {
+                    if (activity.isFinishing || activity.isDestroyed || !activity.hasWindowFocus()) throw IllegalStateException("Return to the app before installing.")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+                        throw SecurityException("Allow installs from Inspector Assistant in Android settings, then try again.")
+                    }
+                    val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.update_file_provider", expected)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    activity.startActivity(intent) // Android owns final install consent and verification.
+                    result.success(null)
+                } catch (e: Exception) {
+                    result.error("INSTALLER_ERROR", e.message ?: "Could not open Android installer.", null)
+                }
             }
-            activity.startActivity(intent)
-            result.success(null)
         } catch (e: Exception) {
-            result.error("INSTALLER_ERROR", e.message ?: "Could not launch Android installer.", null)
+            verifiedDownload = null
+            mainHandler.post { if (!disposed) result.error("UPDATE_REVALIDATE_FAILED", e.message ?: "Download the verified update again.", null) }
         }
     }
 }

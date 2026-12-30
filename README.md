@@ -4,6 +4,10 @@ An offline-first inspection tool for structural engineers. Pick a location on a 
 
 **Development status** — private web preview candidate. Use synthetic files only. The app captures observations and exports draft PDF and editable Word reports without an account. The optional workspace API is not connected to the Flutter client; there is no team sync or cloud backup.
 
+See the [inspection workbench design and handoff notes](docs/design-workbench.md) for the field workflow, responsive layouts and review boundaries.
+
+If you received the sealed private review ZIP, extract it and follow its **START-HERE.txt** or the [local launcher instructions](apps/inspector/tool/private_preview/README.md); the unpack-and-run preview does not require Flutter.
+
 ## Try it on the web
 
 Install Flutter 3.50.3 (Dart 3.14.3) and Chrome. From the repository root run the following in a terminal, including Windows PowerShell.

@@ -3,8 +3,8 @@
     "short_name": "Inspector Assistant",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#122F42",
-    "theme_color": "#122F42",
+    "background_color": "#F5F7F9",
+    "theme_color": "#FFFFFF",
     "description": "Record site observations on structural drawings.",
     "prefer_related_applications": false,
     "icons": [

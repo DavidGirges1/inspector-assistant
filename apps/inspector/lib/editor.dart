@@ -1,10 +1,13 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, PlatformException;
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import 'store.dart';
+
+part 'editor_photos.dart';
 
 class NoteEditor extends StatefulWidget {
   const NoteEditor({
@@ -29,6 +32,8 @@ class NoteEditor extends StatefulWidget {
 
 class _NoteEditorState extends State<NoteEditor> {
   late final text = TextEditingController(text: widget.pin.note);
+  final _noteFieldKey = GlobalKey();
+  final _noteFocus = FocusNode(debugLabel: 'Observation note');
   final photos = <Photo>[];
   Future<void> writes = Future.value();
   int revision = 0, persistedRevision = 0;
@@ -65,6 +70,7 @@ class _NoteEditorState extends State<NoteEditor> {
 
   @override
   void dispose() {
+    _noteFocus.dispose();
     text.dispose();
     super.dispose();
   }
@@ -190,51 +196,17 @@ class _NoteEditorState extends State<NoteEditor> {
 
   Future<void> preview(int index) async {
     FocusScope.of(context).unfocus();
-    await showDialog<void>(
+    final removal = await showDialog<int>(
       context: context,
-      builder: (context) => Dialog.fullscreen(
-        backgroundColor: const Color(0xff102433),
-        child: SafeArea(
-          child: Column(
-            children: [
-              AppBar(
-                automaticallyImplyLeading: false,
-                title: Text('Photo ${index + 1} of ${photos.length}'),
-                actions: [
-                  IconButton(
-                    tooltip: 'Close photo',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              Expanded(
-                child: InteractiveViewer(
-                  maxScale: 6,
-                  child: Center(
-                    child: Image.memory(
-                      photos[index].bytes,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Text(
-                        'Photo preview unavailable.',
-                        style: TextStyle(color: Colors.white),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  'Observation ${widget.pin.number}  ·  Page ${widget.pin.page}',
-                  style: const TextStyle(color: Colors.white),
-                ),
-              ),
-            ],
-          ),
-        ),
+      builder: (_) => _PhotoViewer(
+        initialIndex: index,
+        photos: List.unmodifiable(photos),
+        pin: widget.pin,
       ),
     );
+    if (removal != null && mounted) {
+      await removePhoto(photos[removal], removal + 1);
+    }
   }
 
   Future<void> removePhoto(Photo photo, int number) async {
@@ -319,26 +291,38 @@ class _NoteEditorState extends State<NoteEditor> {
 
   @override
   Widget build(BuildContext context) {
-    if (failed) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    if (failed || opening) {
       return SafeArea(
-        child: ListTile(
-          title: const Text(
-            'Photos could not be loaded. Your draft was not changed.',
-          ),
-          trailing: TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              Icon(
+                failed ? Icons.error_outline : Icons.location_on_outlined,
+                color: failed ? colors.error : colors.primary,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  failed
+                      ? 'Photos could not be loaded. Your draft was not changed.'
+                      : 'Opening observation…',
+                ),
+              ),
+              if (failed)
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Close'),
+                ),
+            ],
           ),
         ),
       );
     }
-    // Do not autofocus a read-only field: some mobile and web IMEs cache its
-    // initial input connection and discard otherwise valid edits.
-    if (opening) {
-      return const SafeArea(
-        child: ListTile(title: Text('Opening observation…')),
-      );
-    }
+    // Only create and autofocus the field once it really is editable. Some
+    // platform IMEs cache the initial read-only input connection.
     final term = text.text.trim().toLowerCase();
     final suggestions = widget.recent
         .where((n) => n.toLowerCase().contains(term) && n.toLowerCase() != term)
@@ -362,222 +346,333 @@ class _NoteEditorState extends State<NoteEditor> {
             : hasSaved
             ? 'Saved on this device'
             : 'Add a note or photo to save this point.');
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) finish();
-      },
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          18,
-          12,
-          18,
-          MediaQuery.viewInsetsOf(context).bottom + 16,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
+
+    final header = Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(20, 14, 12, 12),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 44,
+            decoration: BoxDecoration(
+              color: colors.primaryContainer,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              Icons.location_on_outlined,
+              color: colors.onPrimaryContainer,
+              size: 24,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (MediaQuery.sizeOf(context).width > 420) ...[
-                  CircleAvatar(
-                    backgroundColor: const Color(0xff174fcc),
-                    foregroundColor: Colors.white,
-                    child: Text('${widget.pin.number}'),
+                Semantics(
+                  header: true,
+                  child: Text(
+                    'Observation ${widget.pin.number}',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      height: 1.15,
+                    ),
                   ),
-                  const SizedBox(width: 12),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'Page ${widget.pin.page}',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (hasSaved)
+            IconButton(
+              tooltip: 'Delete observation',
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (await confirm(
+                            'Delete this observation and its photos?',
+                            'Delete',
+                          ) &&
+                          mounted) {
+                        await finish(delete: true);
+                      }
+                    },
+              icon: const Icon(Icons.delete_outline),
+              color: colors.onSurfaceVariant,
+            ),
+        ],
+      ),
+    );
+    final field = TextField(
+      key: _noteFieldKey,
+      focusNode: _noteFocus,
+      controller: text,
+      autofocus: true,
+      readOnly: busy,
+      minLines: 2,
+      maxLines: 5,
+      textCapitalization: TextCapitalization.sentences,
+      decoration: const InputDecoration(
+        labelText: 'Observation note',
+        hintText: 'What did you observe?',
+        alignLabelWithHint: true,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        border: OutlineInputBorder(),
+      ),
+      onChanged: save,
+    );
+    final form = Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(20, 20, 20, 16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          field,
+          if (widget.recent.isNotEmpty)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => setState(() => showRecent = !showRecent),
+                icon: Icon(
+                  showRecent ? Icons.expand_less : Icons.history,
+                  size: 18,
+                ),
+                label: const Text('Reuse a note'),
+              ),
+            ),
+          if (showRecent && suggestions.isEmpty)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 4, bottom: 8),
+              child: Text(
+                'No matching notes from this drawing.',
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+          if (showRecent && suggestions.isNotEmpty)
+            Material(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(8),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (final (i, s) in suggestions.indexed) ...[
+                    if (i > 0) const Divider(height: 1),
+                    ListTile(
+                      title: Text(
+                        s,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: const Icon(Icons.north_west, size: 17),
+                      onTap: busy
+                          ? null
+                          : () {
+                              text.value = TextEditingValue(
+                                text: s,
+                                selection: TextSelection.collapsed(
+                                  offset: s.length,
+                                ),
+                              );
+                              setState(() => showRecent = false);
+                              _noteFocus.requestFocus();
+                              save(s);
+                            },
+                    ),
+                  ],
                 ],
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+              ),
+            ),
+          SizedBox(height: widget.recent.isEmpty ? 16 : 8),
+          _PhotoStrip(
+            photos: photos,
+            enabled: !busy,
+            camera: camera,
+            onAttach: attach,
+            onPreview: preview,
+          ),
+        ],
+      ),
+    );
+    final footer = _EditorFooter(
+      status: status,
+      hasError: error != null,
+      saving: saving,
+      saved: hasSaved && !blank,
+      onRetry: saveFailed && !busy ? () => save(text.text) : null,
+      onDone: busy ? null : () => finish(),
+    );
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
+            finish(),
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): () =>
+            finish(),
+      },
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) finish();
+        },
+        child: Padding(
+          // Dialog removes consumed insets; a modal bottom sheet does not.
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: SafeArea(
+            top: false,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+                // When the keyboard or very large text leaves too little room
+                // to pin chrome, scroll the entire sheet rather than clipping
+                // the field or making Done unreachable.
+                final scrollAll =
+                    !constraints.hasBoundedHeight ||
+                    constraints.maxHeight < (scale > 1.4 ? 340 : 245);
+                if (scrollAll) {
+                  return SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        header,
+                        const Divider(height: 1),
+                        form,
+                        const Divider(height: 1),
+                        footer,
+                      ],
+                    ),
+                  );
+                }
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    header,
+                    const Divider(height: 1),
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: SingleChildScrollView(child: form),
+                    ),
+                    const Divider(height: 1),
+                    footer,
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EditorFooter extends StatelessWidget {
+  const _EditorFooter({
+    required this.status,
+    required this.hasError,
+    required this.saving,
+    required this.saved,
+    required this.onRetry,
+    required this.onDone,
+  });
+  final String status;
+  final bool hasError, saving, saved;
+  final VoidCallback? onRetry, onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final foreground = hasError
+        ? colors.onErrorContainer
+        : colors.onSurfaceVariant;
+    final statusText = Semantics(
+      liveRegion: hasError,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(
+            hasError
+                ? Icons.error_outline
+                : saving
+                ? Icons.schedule
+                : saved
+                ? Icons.check_circle_outline
+                : Icons.edit_location_alt_outlined,
+            color: hasError
+                ? colors.error
+                : saved && !saving
+                ? colors.primary
+                : foreground,
+            size: 19,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              status,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: foreground,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    final done = Tooltip(
+      message:
+          defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.iOS
+          ? 'Finish (Command+Enter)'
+          : 'Finish (Ctrl+Enter)',
+      excludeFromSemantics: true,
+      child: FilledButton(onPressed: onDone, child: const Text('Done')),
+    );
+    return ColoredBox(
+      color: hasError ? colors.errorContainer : colors.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsetsDirectional.fromSTEB(18, 8, 14, 8),
+        child: LayoutBuilder(
+          builder: (context, c) {
+            final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+            if (hasError || c.maxWidth < 210 * scale) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  statusText,
+                  const SizedBox(height: 4),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
                     children: [
-                      Text(
-                        'Observation ${widget.pin.number}',
-                        style: Theme.of(context).textTheme.titleLarge
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      Text(
-                        'Page ${widget.pin.page}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
+                      if (onRetry != null)
+                        TextButton(
+                          onPressed: onRetry,
+                          child: const Text('Retry save'),
+                        ),
+                      done,
                     ],
                   ),
-                ),
-                if (hasSaved)
-                  IconButton(
-                    onPressed: busy
-                        ? null
-                        : () async {
-                            if (await confirm(
-                                  'Delete this observation and its photos?',
-                                  'Delete',
-                                ) &&
-                                mounted) {
-                              await finish(delete: true);
-                            }
-                          },
-                    tooltip: 'Delete observation',
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                FilledButton(
-                  onPressed: busy ? null : () => finish(),
-                  child: const Text('Done'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: text,
-              autofocus: true,
-              readOnly: busy,
-              minLines: 2,
-              maxLines: 4,
-              decoration: const InputDecoration(
-                labelText: 'Observation',
-                hintText: 'What did you see here?',
-                alignLabelWithHint: true,
-              ),
-              onChanged: save,
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Row(
-                children: [
-                  Icon(
-                    error != null
-                        ? Icons.error_outline
-                        : hasSaved && !saving
-                        ? Icons.check_circle_outline
-                        : Icons.phone_android,
-                    size: 16,
-                    color: error == null
-                        ? const Color(0xff44596a)
-                        : Theme.of(context).colorScheme.error,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Semantics(
-                      liveRegion: error != null,
-                      child: Text(
-                        status,
-                        style: TextStyle(
-                          color: error == null
-                              ? const Color(0xff44596a)
-                              : Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (saveFailed)
-                    TextButton(
-                      onPressed: busy ? null : () => save(text.text),
-                      child: const Text('Retry save'),
-                    ),
                 ],
-              ),
-            ),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 4,
-              runSpacing: 2,
+              );
+            }
+            return Row(
               children: [
-                if (camera)
-                  TextButton.icon(
-                    onPressed: busy ? null : () => attach(ImageSource.camera),
-                    icon: const Icon(Icons.photo_camera_outlined),
-                    label: const Text('Camera'),
-                  ),
-                TextButton.icon(
-                  onPressed: busy ? null : () => attach(ImageSource.gallery),
-                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                  label: const Text('Add photo'),
-                ),
-                if (widget.recent.isNotEmpty)
-                  TextButton.icon(
-                    onPressed: busy
-                        ? null
-                        : () => setState(() => showRecent = !showRecent),
-                    icon: Icon(showRecent ? Icons.expand_less : Icons.history),
-                    label: const Text('Reuse a note'),
-                  ),
+                Expanded(child: statusText),
+                const SizedBox(width: 12),
+                done,
               ],
-            ),
-            if (showRecent && suggestions.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(8),
-                child: Text('No matching notes from this drawing.'),
-              ),
-            if (showRecent)
-              for (final s in suggestions)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.history),
-                  title: Text(s, maxLines: 2, overflow: TextOverflow.ellipsis),
-                  onTap: busy
-                      ? null
-                      : () {
-                          text.value = TextEditingValue(
-                            text: s,
-                            selection: TextSelection.collapsed(
-                              offset: s.length,
-                            ),
-                          );
-                          setState(() => showRecent = false);
-                          save(s);
-                        },
-                ),
-            if (photos.isNotEmpty) const SizedBox(height: 8),
-            if (photos.isNotEmpty)
-              SizedBox(
-                height: 96,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: photos.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (_, i) {
-                    final photo = photos[i];
-                    return ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Stack(
-                        children: [
-                          Semantics(
-                            button: true,
-                            label: 'View photo ${i + 1}',
-                            child: InkWell(
-                              onTap: busy ? null : () => preview(i),
-                              child: Image.memory(
-                                photo.bytes,
-                                cacheWidth: 256,
-                                width: 110,
-                                height: 96,
-                                fit: BoxFit.cover,
-                                excludeFromSemantics: true,
-                                errorBuilder: (_, _, _) => const SizedBox(
-                                  width: 110,
-                                  height: 96,
-                                  child: Center(child: Text('No preview')),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            right: 0,
-                            child: IconButton.filledTonal(
-                              tooltip: 'Remove photo ${i + 1}',
-                              icon: const Icon(Icons.close, size: 16),
-                              onPressed: busy
-                                  ? null
-                                  : () => removePhoto(photo, i + 1),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-          ],
+            );
+          },
         ),
       ),
     );

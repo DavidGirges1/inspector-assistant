@@ -29,6 +29,7 @@ abstract class AppUpdater extends ChangeNotifier {
   String? get error;
   bool get postponed;
   bool get busy;
+  bool get applying => false;
 
   void setBusy(bool value);
   Future<void> initialize();

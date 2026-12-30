@@ -10,10 +10,8 @@ class _StubUpdater extends AppUpdater {
   @override
   String get offlineLabel => 'Offline ready (local build)';
   @override
-  String get installedVersion => const String.fromEnvironment(
-    'INSPECTOR_VERSION',
-    defaultValue: '1.0.0+2',
-  );
+  String get installedVersion =>
+      const String.fromEnvironment('INSPECTOR_VERSION');
   @override
   String get channel => 'local';
   @override

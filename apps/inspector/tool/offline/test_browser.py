@@ -41,9 +41,10 @@ def stop(http):
 
 
 def fixture(root, marker):
-    reg = (TOOL.parent / "web" / "flutter_bootstrap.js").read_text().split("_flutter.loader.load();", 1)[1]
-    (root / "flutter_bootstrap.js").write_text(reg)
-    (root / "index.html").write_text('<p id="result"></p><script src="main.dart.js"></script><script src="flutter_bootstrap.js"></script>')
+    reg = (TOOL.parent / "web" / "flutter_bootstrap.js").read_text().split("{{flutter_build_config}}", 1)[1]
+    loader = "const _flutter = {loader: {load: () => {const s=document.createElement('script');s.src='main.dart.js';document.head.append(s);}}};\n"
+    (root / "flutter_bootstrap.js").write_text(loader + reg)
+    (root / "index.html").write_text('<div id="inspection-start"><span>Opening</span><button id="inspection-retry" hidden>Try again</button></div><p id="result"></p><script src="flutter_bootstrap.js"></script>')
     (root / "main.dart.js").write_text(f'document.querySelector("#result").textContent = "{marker}";')
     for file in ("sqlite3.wasm", "drift_worker.js", "private.pdf", "photo.jpg", "api/visits", "assets/uploads/note.pdf"):
         (root / file).parent.mkdir(parents=True, exist_ok=True)
@@ -87,7 +88,7 @@ def run():
             page = browser.pages[0]
             page.goto(url)
             page.wait_for_function("navigator.serviceWorker.controller !== null")
-            assert page.locator("#result").inner_text() == "A"
+            page.wait_for_function("document.querySelector('#result').textContent==='A'")
             cached = page.evaluate("""async () => {
               const other = await caches.open('other-app-kept'); await other.put('/keep', new Response('ok'));
               for (const path of ['private.pdf','photo.jpg','api/visits','assets/uploads/note.pdf','assets/assets/field.pdf','index.html?x=1']) {
@@ -105,7 +106,7 @@ def run():
             browser = playwright.chromium.launch_persistent_context(profile, **launch)
             page = browser.pages[0]
             page.goto(url)
-            assert page.locator("#result").inner_text() == "A"
+            page.wait_for_function("document.querySelector('#result').textContent==='A'")
             assert not page.evaluate("""async () => {
               try {return (await fetch('private.pdf')).ok;} catch(_) {return false;}
             }""")
@@ -122,13 +123,78 @@ def run():
             }""")
             page.wait_for_function("window.updateOutcome === 'redundant'")
             page.reload()
-            assert page.locator("#result").inner_text() == "A"
+            page.wait_for_function("document.querySelector('#result').textContent==='A'")
             print("PASS: checksum mismatch rejected; last good release kept", flush=True)
 
             fixture(root, "B")
             page.evaluate("""async () => {const r=await navigator.serviceWorker.ready; await r.update();}""")
             page.wait_for_function("async () => !!(await navigator.serviceWorker.ready).waiting")
-            assert page.locator("#result").inner_text() == "A"
+            page.wait_for_function("document.querySelector('#result').textContent==='A'")
+            # Legacy A still has a forced-restart command. New waiting workers
+            # must reject it even if an idle/suspended peer sent no heartbeat.
+            peer = browser.new_page()
+            peer.goto(url)
+            peer.wait_for_function("document.querySelector('#result').textContent==='A'")
+            page.wait_for_function("async () => !!(await navigator.serviceWorker.ready).waiting")
+            page.evaluate("""async () => {
+                for(let i=0;i<200;i++) {
+                  const w=(await navigator.serviceWorker.getRegistration()).waiting;
+                  if(w) {w.postMessage({type:'SKIP_WAITING'});return;}
+                  await new Promise(r=>setTimeout(r,50));
+                }
+                throw Error('No waiting worker to challenge');
+            }""")
+            page.wait_for_timeout(750)
+            page.wait_for_function("async () => !!(await navigator.serviceWorker.getRegistration()).waiting")
+            peer.wait_for_function("document.querySelector('#result').textContent==='A'")
+            page.evaluate("() => window.__inspectorShell.applyUpdate()")
+            page.wait_for_timeout(750)
+            page.wait_for_function("async () => !!(await navigator.serviceWorker.getRegistration()).waiting")
+            peer.close()
+            # Even sole-tab manual activation would race new window creation.
+            page.evaluate("""async () => {
+                for(let i=0;i<200;i++) {
+                  const w=(await navigator.serviceWorker.getRegistration()).waiting;
+                  if(w) {w.postMessage({type:'SKIP_WAITING'});return;}
+                  await new Promise(r=>setTimeout(r,50));
+                }
+                throw Error('No waiting worker to challenge');
+            }""")
+            page.wait_for_timeout(750)
+            page.wait_for_function("async () => !!(await navigator.serviceWorker.getRegistration()).waiting")
+            print("PASS: legacy and current activation commands cannot replace active or sole clients", flush=True)
+            # Supersede B with an intact C while A remains controlled. A's
+            # watcher must never claim activation or display a stale B receipt.
+            prior_waiting = page.evaluate("() => window.__inspectorShell.getState().waitingVersion")
+            final_hash = fixture(root, "C")[2]
+            page.evaluate("() => window.__inspectorShell.checkForUpdates(true)")
+            page.wait_for_function("v => window.__inspectorShell.getState().waitingVersion === v", arg=final_hash)
+            assert prior_waiting != final_hash
+            assert page.evaluate("() => window.__inspectorShell.getState().error") is None
+            assert page.locator('#result').inner_text() == 'A'
+            page.evaluate("""async () => {
+                for(let i=0;i<200;i++) {
+                  const w=(await navigator.serviceWorker.getRegistration()).waiting;
+                  if(w) {w.postMessage({type:'SKIP_WAITING'});return;}
+                  await new Promise(r=>setTimeout(r,50));
+                }
+                throw Error('No waiting worker to challenge');
+            }""")
+            # Deliberately bypass A's cache for a new navigation. The fresh C
+            # bootstrap cannot load C while A is still in control, nor may it
+            # execute unverified network payload merely because it is online.
+            hard = browser.new_page()
+            session = browser.new_cdp_session(hard)
+            session.send('Network.enable')
+            session.send('Network.setBypassServiceWorker', {'bypass': True})
+            hard.goto(url)
+            hard.wait_for_function("""() => {
+                const s=window.__inspectorShell?.getState();
+                return s && !s.offlineReady && s.state === 'error';
+            }""")
+            assert hard.locator('#result').inner_text() == ''
+            hard.close()
+            print('PASS: newest waiting receipt replaces stale one; forced network navigation cannot open an unverified runtime', flush=True)
             # Observe natural activation from a same-origin tab outside the app scope.
             observer = browser.new_page()
             observer.goto(f"http://127.0.0.1:{port}/observer.html")
@@ -142,10 +208,10 @@ def run():
             browser = playwright.chromium.launch_persistent_context(profile, **launch)
             page = browser.pages[0]
             page.goto(url)
-            assert page.locator("#result").inner_text() == "B"
+            page.wait_for_function("document.querySelector('#result').textContent==='C'")
             page.wait_for_function("async () => (await caches.keys()).filter(k=>k.startsWith('inspector-shell:')).length === 1")
             assert page.evaluate("caches.has('other-app-kept')")
-            print("PASS: next launch activated intact release B; unrelated caches untouched", flush=True)
+            print("PASS: next launch activated newest intact release C; unrelated caches untouched", flush=True)
         finally:
             browser.close()
             if http is not None:

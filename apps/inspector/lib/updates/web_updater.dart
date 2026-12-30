@@ -21,10 +21,7 @@ AppUpdater createPlatformUpdater() => _WebUpdater();
 class _WebUpdater extends AppUpdater {
   UpdateStatus _status = UpdateStatus.idle;
   bool _offlineReady = false;
-  String _installedVersion = const String.fromEnvironment(
-    'INSPECTOR_VERSION',
-    defaultValue: '1.0.0+2',
-  );
+  String _installedVersion = const String.fromEnvironment('INSPECTOR_VERSION');
   String _shellHash = '';
   String? _availableVersion;
   String? _error;
@@ -44,7 +41,7 @@ class _WebUpdater extends AppUpdater {
   }
 
   @override
-  String get installedVersion => _shellHash.isEmpty
+  String get installedVersion => _installedVersion.isEmpty || _shellHash.isEmpty
       ? _installedVersion
       : '$_installedVersion (${_shellHash.substring(0, _shellHash.length < 8 ? _shellHash.length : 8)})';
   @override
@@ -54,7 +51,7 @@ class _WebUpdater extends AppUpdater {
   @override
   String? get releaseNotes => _availableVersion == null
       ? null
-      : 'New sealed web release is verified and ready.';
+      : 'Close every Inspector tab or window, then reopen to update.';
   @override
   double? get progress => null;
   @override
@@ -125,10 +122,12 @@ class _WebUpdater extends AppUpdater {
 
   @override
   void setBusy(bool value) {
+    if (_busy == value) return;
     _busy = value;
     try {
       _bridge?.setBusy(value);
     } catch (_) {}
+    notifyListeners();
   }
 
   @override

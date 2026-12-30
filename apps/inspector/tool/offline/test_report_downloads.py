@@ -200,14 +200,14 @@ def run(build):
         page.reload()
         semantics()
         restored.click()
-        btn("2 notes").wait_for()
+        btn("2 observations").wait_for()
         print("PASS: offline backup, deletion, restore as a new draft and reload", flush=True)
         for n, ext in enumerate(["pdf", "docx", "pdf", "docx"]):
             started = time.monotonic()
             btn("Export report").click()
             btn("Prepare draft").wait_for()
             if ext == "docx":
-                page.get_by_role("checkbox", name="Editable Word", exact=True).click()
+                page.get_by_role("radio", name=re.compile(r"^Editable Word")).click()
             btn("Prepare draft").click()
             save = btn("Save "+ext.upper())
             save.wait_for(timeout=120000)

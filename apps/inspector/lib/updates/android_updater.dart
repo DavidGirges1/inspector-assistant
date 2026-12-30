@@ -11,67 +11,72 @@ import 'package:material_ui/material_ui.dart'
 import 'private_manifest.dart';
 import 'updater.dart';
 
-AppUpdater createPlatformUpdater() => _AndroidUpdater();
+AppUpdater createPlatformUpdater() => AndroidUpdater();
 
-/// Compile-time configuration injected by release tooling for the private flavor.
+// These values are fixed by release tooling, not editable in the app.
 const _manifestUrlConfig = String.fromEnvironment(
   'INSPECTOR_UPDATE_MANIFEST_URL',
-  defaultValue: '',
 );
 const _allowedHostConfig = String.fromEnvironment(
   'INSPECTOR_UPDATE_ALLOWED_HOST',
-  defaultValue: '',
 );
 const _pinnedPubKeySpkiB64 = String.fromEnvironment(
   'INSPECTOR_UPDATE_PUBKEY_SPKI',
-  defaultValue: '',
 );
-const _pinnedCaPemConfig = String.fromEnvironment(
-  'INSPECTOR_UPDATE_CA_PEM',
-  defaultValue: '',
-);
+const _pinnedCaPemConfig = String.fromEnvironment('INSPECTOR_UPDATE_CA_PEM');
 const _pinnedCaPemB64Config = String.fromEnvironment(
   'INSPECTOR_UPDATE_CA_PEM_B64',
-  defaultValue: '',
 );
 const _channelAuthTokenConfig = String.fromEnvironment(
   'INSPECTOR_UPDATE_AUTH_TOKEN',
-  defaultValue: '',
 );
 
-String _resolvePinnedCaPem() {
-  if (_pinnedCaPemB64Config.isNotEmpty) {
-    return utf8.decode(base64Decode(_pinnedCaPemB64Config.trim()));
-  }
-  return _pinnedCaPemConfig;
-}
+String _resolvePinnedCaPem() => _pinnedCaPemB64Config.isEmpty
+    ? _pinnedCaPemConfig
+    : utf8.decode(base64Decode(_pinnedCaPemB64Config.trim()));
 
-class _AndroidUpdater extends AppUpdater with WidgetsBindingObserver {
+/// The optional metadata transport is used by isolated Android contract tests;
+/// the application factory always uses the compile-time signed release channel.
+class AndroidUpdater extends AppUpdater with WidgetsBindingObserver {
+  AndroidUpdater({
+    this.manifestUrl = _manifestUrlConfig,
+    this.publicKeySpki = _pinnedPubKeySpkiB64,
+    String allowedHosts = _allowedHostConfig,
+    this.readMetadata,
+    DateTime Function()? clock,
+  }) : _hosts = {
+         for (final host in allowedHosts.split(','))
+           if (host.trim().isNotEmpty) host.trim().toLowerCase(),
+       },
+       _clock = clock ?? DateTime.now;
+
   static const _method = MethodChannel('inspector_assistant/updater');
   static const _events = EventChannel('inspector_assistant/updater_events');
   static const _throttle = Duration(minutes: 15);
+  final String manifestUrl, publicKeySpki;
+  final Set<String> _hosts;
+  final Future<Uint8List> Function(Uri, int)? readMetadata;
+  final DateTime Function() _clock;
 
   UpdateStatus _status = UpdateStatus.idle;
-  String _installedVersion = const String.fromEnvironment(
-    'INSPECTOR_VERSION',
-    defaultValue: '1.0.0+2',
-  );
-  int _installedVersionCode = 1;
-  String _packageId = 'com.inspectorassistant.inspector_assistant';
+  String _installedVersion = 'Version unavailable';
+  int _installedVersionCode = 0;
+  String _packageId = '';
   String _channel = 'android';
-  int _sdkInt = 21;
+  int _sdkInt = 0;
   String _signingCertSha256 = '';
-  String? _availableVersion;
-  String? _releaseNotes;
+  String? _availableVersion, _releaseNotes, _error;
   double? _progress;
-  String? _error;
-  bool _postponed = false;
-  bool _busy = false;
-  bool _checking = false;
+  bool _postponed = false, _busy = false, _checking = false;
+  bool _transferring = false, _applying = false, _disposed = false;
+  bool _initialized = false, _identityReady = false, _foreground = true;
   DateTime? _lastAutoCheck;
   PrivateReleaseManifest? _pendingManifest;
+  final _seenArtifacts = <int, PrivateReleaseManifest>{};
+  int _playEventRevision = 0;
   String? _downloadedApkPath;
   StreamSubscription<dynamic>? _eventSub;
+  Timer? _periodicCheck;
 
   @override
   UpdateStatus get status => _status;
@@ -95,146 +100,241 @@ class _AndroidUpdater extends AppUpdater with WidgetsBindingObserver {
   bool get postponed => _postponed;
   @override
   bool get busy => _busy;
+  @override
+  bool get applying => _applying;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
 
   @override
-  void setBusy(bool value) => _busy = value;
+  void setBusy(bool value) {
+    if (_busy == value) return;
+    _busy = value;
+    _notify();
+    if (!value && _foreground && _identityReady) {
+      unawaited(checkForUpdates());
+    }
+  }
 
   @override
   Future<void> initialize() async {
+    if (_initialized || _disposed) return;
+    _initialized = true;
     if (defaultTargetPlatform != TargetPlatform.android) {
       _status = UpdateStatus.unsupported;
-      notifyListeners();
+      _notify();
       return;
     }
-    WidgetsBinding.instance.addObserver(this);
-    _eventSub = _events.receiveBroadcastStream().listen((event) {
-      if (event is Map) {
-        final type = event['type'] as String?;
-        if (type == 'progress') {
-          final done = (event['downloaded'] as num?)?.toDouble() ?? 0;
-          final total = (event['total'] as num?)?.toDouble() ?? 0;
-          if (total > 0) {
-            _progress = (done / total).clamp(0.0, 1.0);
-            _status = UpdateStatus.downloading;
-            notifyListeners();
-          }
-        } else if (type == 'play_downloaded') {
-          _progress = 1.0;
-          _status = UpdateStatus.readyToInstall;
-          notifyListeners();
-        } else if (type == 'play_failed') {
-          _status = UpdateStatus.error;
-          _error = 'Play update download failed. Retry when online.';
-          notifyListeners();
-        }
-      }
-    }, onError: (_) {});
+    final binding = WidgetsBinding.instance;
+    _foreground =
+        binding.lifecycleState == null ||
+        binding.lifecycleState == AppLifecycleState.resumed;
+    binding.addObserver(this);
+    _eventSub = _events.receiveBroadcastStream().listen(
+      _handleEvent,
+      onError: (_) {},
+    );
+    // Automatic checks are foreground-only and never launch an installer.
+    _periodicCheck = Timer.periodic(_throttle, (_) {
+      if (_foreground && !_busy) unawaited(checkForUpdates());
+    });
+    unawaited(checkForUpdates());
+  }
 
-    try {
-      final info = await _method.invokeMapMethod<String, dynamic>(
-        'getInstalledInfo',
+  Future<void> _readInstalledIdentity() async {
+    final info = await _method.invokeMapMethod<String, dynamic>(
+      'getInstalledInfo',
+    );
+    final package = info?['packageId'];
+    final channel = info?['channel'];
+    final code = info?['versionCode'];
+    final version = info?['versionName'];
+    final sdk = info?['sdkInt'];
+    final cert = PrivateReleaseManifest.normalizeFingerprint(
+      '${info?['signingCertSha256'] ?? ''}',
+    );
+    if (package is! String ||
+        package.isEmpty ||
+        version is! String ||
+        version.isEmpty ||
+        code is! int ||
+        code < 1 ||
+        sdk is! int ||
+        sdk < 21 ||
+        (channel != 'play' && channel != 'private') ||
+        (channel == 'private' && !RegExp(r'^[0-9a-f]{64}$').hasMatch(cert))) {
+      throw const FormatException(
+        'Android update identity is unavailable. No update was authorized.',
       );
-      if (info != null) {
-        _packageId = info['packageId'] as String? ?? _packageId;
-        _channel = info['channel'] as String? ?? _channel;
-        _installedVersionCode = (info['versionCode'] as num?)?.toInt() ?? 1;
-        final vn = info['versionName'] as String?;
-        if (vn != null && vn.isNotEmpty) {
-          _installedVersion = '$vn+$_installedVersionCode';
-        }
-        _sdkInt = (info['sdkInt'] as num?)?.toInt() ?? 21;
-        _signingCertSha256 = info['signingCertSha256'] as String? ?? '';
-      }
-    } catch (_) {
-      // Never block offline startup if platform channel fails.
     }
-    notifyListeners();
-    // Non-blocking startup update check.
-    unawaited(checkForUpdates(manual: false));
+    _packageId = package;
+    _channel = channel as String;
+    _installedVersionCode = code;
+    _installedVersion = '$version+$code';
+    _sdkInt = sdk;
+    _signingCertSha256 = cert;
+    _identityReady = true;
+    _notify();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_busy) {
-      unawaited(checkForUpdates(manual: false));
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground && !_busy) {
+      // A Play download may have completed while Flutter was backgrounded.
+      unawaited(checkForUpdates());
     }
+  }
+
+  void _handleEvent(dynamic event) {
+    if (_disposed || event is! Map || !_identityReady) return;
+    final type = event['type'];
+    if (type == 'progress' &&
+        (_transferring ||
+            (_channel == 'play' && _status == UpdateStatus.downloading))) {
+      final done = event['downloaded'];
+      final total = event['total'];
+      _progress = done is num && total is num && total > 0
+          ? (done / total).clamp(0.0, 1.0).toDouble()
+          : null;
+    } else if (_channel == 'play' && type == 'play_downloaded') {
+      _playEventRevision++;
+      _availableVersion ??= 'Google Play update';
+      _releaseNotes =
+          'Downloaded from Google Play. Install when work is saved.';
+      _progress = 1;
+      _status = UpdateStatus.readyToInstall;
+      _error = null;
+    } else if (_channel == 'play' &&
+        (type == 'play_failed' || type == 'play_canceled')) {
+      _playEventRevision++;
+      _status = UpdateStatus.available;
+      _availableVersion ??= 'Google Play update';
+      _progress = null;
+      _error = type == 'play_canceled'
+          ? 'Google Play update canceled. You can try again.'
+          : 'Google Play update failed. You can try again.';
+    } else {
+      return;
+    }
+    _notify();
   }
 
   @override
   Future<void> checkForUpdates({bool manual = false}) async {
-    if (defaultTargetPlatform != TargetPlatform.android || _checking) return;
-    if (!manual && _lastAutoCheck != null) {
-      if (DateTime.now().difference(_lastAutoCheck!) < _throttle) return;
+    if (defaultTargetPlatform != TargetPlatform.android ||
+        _disposed ||
+        _checking ||
+        _transferring ||
+        _applying ||
+        _busy ||
+        (manual && _status == UpdateStatus.downloading)) {
+      return;
+    }
+    // Reconcile a Play download after returning from Play even if the normal
+    // throttle has not elapsed. The private transfer has its own single flight.
+    if (!manual &&
+        _lastAutoCheck != null &&
+        !(_channel == 'play' && _status == UpdateStatus.downloading) &&
+        _clock().difference(_lastAutoCheck!) < _throttle) {
+      return;
     }
     _checking = true;
-    if (!manual) _lastAutoCheck = DateTime.now();
+    final previous = _status;
+    final playRevision = _playEventRevision;
     if (manual) {
       _postponed = false;
       _status = UpdateStatus.checking;
       _error = null;
-      notifyListeners();
+      _notify();
     }
     try {
+      if (!_identityReady) await _readInstalledIdentity();
+      if (_disposed) return;
       if (_channel == 'play') {
-        await _checkPlay(manual: manual);
-      } else if (_channel == 'private') {
-        await _checkPrivate(manual: manual);
+        await _checkPlay();
       } else {
-        _status = UpdateStatus.unsupported;
+        await _checkPrivate();
       }
-    } catch (e) {
-      if (manual) {
-        _status = UpdateStatus.error;
-        _error = e is FormatException
-            ? e.message
-            : 'Update check unavailable. You can continue working offline.';
+      _lastAutoCheck = _clock();
+      if (playRevision == _playEventRevision) _error = null;
+    } on FormatException catch (error) {
+      // A signed release with an invalid identity/artifact, or a failed
+      // signature, is not a temporary network outage. Retire any old receipt.
+      _clearRelease();
+      _status = UpdateStatus.error;
+      _error = error.message;
+      _lastAutoCheck = _clock();
+    } catch (error) {
+      if (playRevision == _playEventRevision &&
+          (manual || previous == UpdateStatus.checking || !_identityReady)) {
+        final retained =
+            previous == UpdateStatus.available ||
+            previous == UpdateStatus.readyToInstall ||
+            previous == UpdateStatus.downloading;
+        _status = retained ? previous : UpdateStatus.error;
+        _error = error is _CheckUnavailable
+            ? error.message
+            : 'Update check unavailable. Your current app is unchanged.';
       }
+      // Retry on a later resume after a transient outage; never claim current.
     } finally {
       _checking = false;
-      notifyListeners();
+      _notify();
     }
   }
 
-  Future<void> _checkPlay({required bool manual}) async {
+  Future<void> _checkPlay() async {
+    final before = _playEventRevision;
     final res = await _method.invokeMapMethod<String, dynamic>(
       'playCheckForUpdate',
     );
-    if (res == null) {
-      if (manual) _status = UpdateStatus.upToDate;
-      return;
-    }
-    final state = res['state'] as String? ?? 'none';
+    if (before != _playEventRevision || _disposed) return;
+    final state = res?['state'];
     if (state == 'downloaded') {
-      _availableVersion = 'Play update ready';
-      _releaseNotes = 'Downloaded via Google Play. Restart when work is saved.';
-      _progress = 1.0;
+      _availableVersion ??= 'Google Play update';
+      _releaseNotes =
+          'Downloaded from Google Play. Install when work is saved.';
+      _progress = 1;
       _status = UpdateStatus.readyToInstall;
+    } else if (state == 'downloading') {
+      _availableVersion ??= 'Google Play update';
+      _status = UpdateStatus.downloading;
     } else if (state == 'available') {
-      final code = res['availableVersionCode'];
-      _availableVersion = code != null ? 'Build $code' : 'New version';
-      _releaseNotes = 'Available through Google Play internal testing.';
+      final code = res?['availableVersionCode'];
+      final version = code is int ? 'Build $code' : 'Google Play update';
+      if (_availableVersion != version) _postponed = false;
+      _availableVersion = version;
+      _releaseNotes = 'Available through Google Play.';
+      _progress = null;
       _status = UpdateStatus.available;
+    } else if (state == 'none') {
+      _clearRelease();
+      _status = UpdateStatus.upToDate;
     } else {
-      if (manual) _status = UpdateStatus.upToDate;
+      throw const _CheckUnavailable('Google Play could not check for updates.');
     }
   }
 
-  Future<String> _httpsGetText(Uri uri, {required int maxBytes}) async {
-    final allowedHosts = _allowedHosts();
-    final initialHost = uri.host.toLowerCase();
+  bool _approved(Uri uri) =>
+      uri.scheme == 'https' &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty &&
+      !uri.hasFragment &&
+      _hosts.contains(uri.host.toLowerCase());
+
+  Future<Uint8List> _httpsGetBytes(Uri uri, int maxBytes) async {
     var current = uri;
     for (var hops = 0; hops <= 5; hops++) {
-      if (current.scheme != 'https') {
-        throw const FormatException('Update channel must use HTTPS.');
+      if (!_approved(current)) {
+        throw const FormatException(
+          'Update URL must use an approved HTTPS host.',
+        );
       }
-      if (!allowedHosts.contains(current.host.toLowerCase())) {
-        throw const FormatException('Update host is not in the approved list.');
-      }
-      final ctx = SecurityContext(withTrustedRoots: true);
       final caPem = _resolvePinnedCaPem();
-      if (caPem.isNotEmpty) {
-        ctx.setTrustedCertificatesBytes(utf8.encode(caPem));
-      }
+      final ctx = SecurityContext(withTrustedRoots: caPem.isEmpty);
+      if (caPem.isNotEmpty) ctx.setTrustedCertificatesBytes(utf8.encode(caPem));
       final client = HttpClient(context: ctx)
         ..connectionTimeout = const Duration(seconds: 10);
       try {
@@ -242,41 +342,36 @@ class _AndroidUpdater extends AppUpdater with WidgetsBindingObserver {
             .getUrl(current)
             .timeout(const Duration(seconds: 12));
         req.followRedirects = false;
+        req.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
         if (_channelAuthTokenConfig.isNotEmpty &&
-            current.host.toLowerCase() == initialHost) {
+            current.origin == uri.origin) {
           req.headers.set(
             HttpHeaders.authorizationHeader,
             'Bearer $_channelAuthTokenConfig',
           );
         }
         final resp = await req.close().timeout(const Duration(seconds: 15));
-        if (resp.statusCode == 301 ||
-            resp.statusCode == 302 ||
-            resp.statusCode == 303 ||
-            resp.statusCode == 307 ||
-            resp.statusCode == 308) {
+        if ([301, 302, 303, 307, 308].contains(resp.statusCode)) {
           final location = resp.headers.value(HttpHeaders.locationHeader);
           if (location == null || location.isEmpty) {
-            throw HttpException(
-              'Update server returned redirect without Location.',
-            );
+            throw const _CheckUnavailable('Update redirect was incomplete.');
           }
           current = current.resolve(location);
           continue;
         }
         if (resp.statusCode != 200) {
-          throw HttpException(
-            'Update server returned HTTP ${resp.statusCode}.',
+          throw const _CheckUnavailable(
+            'Update service is temporarily unavailable.',
           );
         }
         final bytes = <int>[];
         await for (final chunk in resp.timeout(const Duration(seconds: 15))) {
-          bytes.addAll(chunk);
-          if (bytes.length > maxBytes) {
+          if (bytes.length + chunk.length > maxBytes) {
             throw const FormatException('Update metadata exceeded safe size.');
           }
+          bytes.addAll(chunk);
         }
-        return utf8.decode(bytes);
+        return Uint8List.fromList(bytes);
       } finally {
         client.close(force: true);
       }
@@ -284,182 +379,235 @@ class _AndroidUpdater extends AppUpdater with WidgetsBindingObserver {
     throw const FormatException('Update channel exceeded redirect limit.');
   }
 
-  Set<String> _allowedHosts() => {
-    for (final h in _allowedHostConfig.split(','))
-      if (h.trim().isNotEmpty) h.trim().toLowerCase(),
-  };
-
-  Future<void> _checkPrivate({required bool manual}) async {
-    if (_manifestUrlConfig.isEmpty || _pinnedPubKeySpkiB64.isEmpty) {
-      if (manual) {
-        _status = UpdateStatus.error;
-        _error = 'Private update channel is not configured for this build.';
-      }
-      return;
+  Future<void> _checkPrivate() async {
+    if (manifestUrl.isEmpty || publicKeySpki.isEmpty) {
+      throw const FormatException(
+        'Private update channel is not configured for this build.',
+      );
+    }
+    final uri = Uri.parse(manifestUrl);
+    if (!_approved(uri)) {
+      throw const FormatException(
+        'Update URL must use an approved HTTPS host.',
+      );
     }
     final connected =
         await _method.invokeMethod<bool>('isNetworkConnected') ?? false;
     if (!connected) {
-      if (manual) {
-        _status = UpdateStatus.error;
-        _error = 'Offline — reconnect to check for updates.';
-      }
-      return;
+      throw const _CheckUnavailable('Offline. Reconnect to check for updates.');
     }
-    final manifestUri = Uri.parse(_manifestUrlConfig);
-    final sigUri = manifestUri.replace(path: '${manifestUri.path}.sig');
-    final rawJson = await _httpsGetText(manifestUri, maxBytes: 64 * 1024);
-    final rawSig = (await _httpsGetText(sigUri, maxBytes: 4096)).trim();
-
+    final read = readMetadata ?? _httpsGetBytes;
+    final raw = await read(uri, 64 * 1024);
+    final rawSig = await read(uri.replace(path: '${uri.path}.sig'), 4096);
+    if (raw.isEmpty ||
+        raw.length > 64 * 1024 ||
+        rawSig.isEmpty ||
+        rawSig.length > 4096) {
+      throw const FormatException('Update metadata exceeded safe size.');
+    }
+    // Verify exactly the delivered bytes, before decoding or parsing JSON.
     final verified = await _method.invokeMethod<bool>('verifySignature', {
-      'payload': Uint8List.fromList(utf8.encode(rawJson)),
-      'signatureBase64': rawSig,
-      'publicKeySpkiBase64': _pinnedPubKeySpkiB64,
+      'payload': raw,
+      'signatureBase64': utf8.decode(rawSig).trim(),
+      'publicKeySpkiBase64': publicKeySpki,
     });
     if (verified != true) {
       throw const FormatException(
         'Update manifest signature check failed. Update rejected.',
       );
     }
-
-    final dynamic decoded = jsonDecode(rawJson);
-    if (decoded is Map<String, dynamic> &&
-        decoded['versionCode'] is int &&
-        (decoded['versionCode'] as int) == _installedVersionCode &&
-        decoded['packageId'] == _packageId &&
-        decoded['channel'] == _channel) {
-      _pendingManifest = null;
-      _status = UpdateStatus.upToDate;
-      return;
-    }
-
     final manifest = PrivateReleaseManifest.parseAndValidate(
-      rawJson: rawJson,
+      rawJson: utf8.decode(raw),
       expectedPackageId: _packageId,
       expectedChannel: _channel,
       installedVersionCode: _installedVersionCode,
       deviceAndroidSdk: _sdkInt,
       expectedSigningCertSha256: _signingCertSha256,
-      allowedHosts: _allowedHosts(),
+      allowedHosts: _hosts,
+      allowInstalledVersion: true,
     );
+    if (manifest.versionCode == _installedVersionCode) {
+      _clearRelease();
+      _status = UpdateStatus.upToDate;
+      return;
+    }
+    final old = _pendingManifest;
+    final same = old != null && old.sameArtifactAs(manifest);
+    final seen = _seenArtifacts[manifest.versionCode];
+    if (seen != null && !seen.sameArtifactAs(manifest)) {
+      throw const FormatException(
+        'Update artifact changed without a new build number. Update rejected.',
+      );
+    }
+    _seenArtifacts[manifest.versionCode] = manifest;
+    if (!same) {
+      _downloadedApkPath = null;
+      _progress = null;
+      _postponed = false;
+    }
     _pendingManifest = manifest;
     _availableVersion = '${manifest.versionName}+${manifest.versionCode}';
     _releaseNotes = manifest.releaseNotes.isEmpty
-        ? 'Verified release ready to download.'
+        ? null
         : manifest.releaseNotes;
-    if (_downloadedApkPath == null) {
-      _status = UpdateStatus.available;
-    }
+    _status = _downloadedApkPath == null
+        ? UpdateStatus.available
+        : UpdateStatus.readyToInstall;
   }
+
+  void _clearRelease() {
+    _pendingManifest = null;
+    _downloadedApkPath = null;
+    _availableVersion = null;
+    _releaseNotes = null;
+    _progress = null;
+    _postponed = false;
+  }
+
+  Map<String, Object> _artifactArgs(PrivateReleaseManifest manifest) => {
+    'expectedBytes': manifest.byteLength,
+    'expectedSha256': manifest.sha256,
+    'expectedPackageId': _packageId,
+    'expectedVersionCode': manifest.versionCode,
+    'expectedSigningCertSha256': manifest.signingCertSha256,
+  };
 
   @override
   Future<void> downloadUpdate() async {
+    if (_disposed ||
+        !_identityReady ||
+        _checking ||
+        _transferring ||
+        _applying ||
+        _status != UpdateStatus.available) {
+      return;
+    }
+    final manifest = _pendingManifest;
+    if (_channel != 'play' && manifest == null) return;
     _error = null;
-    if (_channel == 'play') {
-      _status = UpdateStatus.downloading;
-      _progress = null;
-      notifyListeners();
-      try {
+    _postponed = false;
+    _transferring = true;
+    _status = UpdateStatus.downloading;
+    _progress = null;
+    _notify();
+    try {
+      if (_channel == 'play') {
         final started =
             await _method.invokeMethod<bool>('playStartFlexibleUpdate') ??
             false;
-        if (!started) {
+        if (!started && _status == UpdateStatus.downloading) {
           _status = UpdateStatus.available;
-          _error = 'Google Play update could not start right now.';
+          _error = 'Google Play update could not start. Try again.';
         }
-      } catch (_) {
-        _status = UpdateStatus.error;
-        _error = 'Google Play update could not start. Retry when online.';
+        return;
       }
-      notifyListeners();
-      return;
-    }
-
-    final manifest = _pendingManifest;
-    if (manifest == null) return;
-    _status = UpdateStatus.downloading;
-    _progress = 0;
-    notifyListeners();
-    try {
+      _downloadedApkPath = null;
       final path = await _method.invokeMethod<String>('downloadAndVerifyApk', {
+        ..._artifactArgs(manifest!),
         'url': manifest.apkUrl.toString(),
         'authToken': _channelAuthTokenConfig,
-        'expectedBytes': manifest.byteLength,
-        'expectedSha256': manifest.sha256,
-        'expectedPackageId': _packageId,
-        'expectedVersionCode': manifest.versionCode,
-        'expectedSigningCertSha256': manifest.signingCertSha256,
+        'authOrigin': Uri.parse(manifestUrl).origin,
         'pinnedCaPem': _resolvePinnedCaPem(),
-        'allowedHosts': _allowedHosts().toList(),
+        'allowedHosts': _hosts.toList(),
       });
       if (path == null || path.isEmpty) {
         throw const FormatException('Download did not produce a verified APK.');
       }
       _downloadedApkPath = path;
-      _progress = 1.0;
+      _progress = 1;
       _status = UpdateStatus.readyToInstall;
-    } on PlatformException catch (e) {
-      _status = UpdateStatus.error;
-      _error = e.message ?? 'Download failed. Your current app is unchanged.';
-    } catch (e) {
-      _status = UpdateStatus.error;
-      _error = e is FormatException
-          ? e.message
+    } catch (error) {
+      _downloadedApkPath = null;
+      _progress = null;
+      _status = UpdateStatus.available;
+      _error = error is PlatformException
+          ? error.message ?? 'Download failed. Try again.'
+          : error is FormatException
+          ? error.message
           : 'Download failed. Your current app is unchanged.';
+    } finally {
+      _transferring = false;
+      _notify();
     }
-    notifyListeners();
   }
 
   @override
   Future<void> applyUpdate() async {
+    if (_disposed ||
+        _checking ||
+        _transferring ||
+        _applying ||
+        _status != UpdateStatus.readyToInstall) {
+      return;
+    }
     if (_busy) {
       _error = 'Save or close your active edit before installing the update.';
-      notifyListeners();
+      _notify();
       return;
     }
-    if (_channel == 'play') {
-      try {
-        await _method.invokeMethod<void>('playCompleteUpdate');
-      } catch (_) {
-        _error = 'Could not restart to apply the Play update.';
-        notifyListeners();
-      }
-      return;
-    }
-    final path = _downloadedApkPath;
-    if (path == null) return;
+    _applying = true;
+    _error = null;
+    _notify();
     try {
+      if (_channel == 'play') {
+        await _method.invokeMethod<void>('playCompleteUpdate');
+        return;
+      }
+      final path = _downloadedApkPath;
+      final manifest = _pendingManifest;
+      if (path == null || manifest == null) return;
       final canInstall =
-          await _method.invokeMethod<bool>('canRequestPackageInstalls') ?? true;
+          await _method.invokeMethod<bool>('canRequestPackageInstalls') ??
+          false;
+      if (_busy || _disposed) return;
       if (!canInstall) {
         await _method.invokeMethod<void>('openUnknownAppSourcesSettings');
         _error = 'Allow installs from Inspector Assistant in Android settings, then tap Install update again.';
-        notifyListeners();
         return;
       }
-      await _method.invokeMethod<void>('launchInstaller', {'filePath': path});
-    } on PlatformException catch (e) {
-      _error = e.message ?? 'Installer could not be opened.';
-      notifyListeners();
+      await _method.invokeMethod<void>('launchInstaller', {
+        ..._artifactArgs(manifest),
+        'filePath': path,
+      });
+    } catch (error) {
+      if (error is PlatformException &&
+          error.code == 'UPDATE_REVALIDATE_FAILED') {
+        _downloadedApkPath = null;
+        _progress = null;
+        _status = UpdateStatus.available;
+      }
+      _error = error is PlatformException
+          ? error.message ?? 'Installer could not be opened.'
+          : 'Installer could not be opened. Your current app is unchanged.';
+    } finally {
+      _applying = false;
+      _notify();
     }
   }
 
   @override
   void postponeUpdate() {
     _postponed = true;
-    notifyListeners();
+    _notify();
   }
 
   @override
   void clearError() {
     _error = null;
-    notifyListeners();
+    _notify();
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    _periodicCheck?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
     super.dispose();
   }
+}
+
+class _CheckUnavailable implements Exception {
+  const _CheckUnavailable(this.message);
+  final String message;
 }

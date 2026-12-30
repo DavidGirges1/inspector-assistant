@@ -20,7 +20,7 @@ The v1.0.2 APK and its signature metadata must remain unchanged. Never create re
 | Downloaded public web ZIP | Download the newer archive manually; extract separately. Stop the old launcher, start the new one on the same address (`http://127.0.0.1:7357/`). The normal service worker checks and stages the new shell. No remote archive auto-download is claimed. | Preserve profile, port and origin. A different browser profile or clearing site data would make records unavailable. |
 | Google Play channel | Use Android's Play update flow only if the app has an actual Play installation and enrolled release. The Play AAB is not part of the verified current GitHub release. | Promote a compatible signed higher-build release via Play's supported rollout. |
 
-During the first upgrade from the old web shell, its legacy UI may offer a Restart action. The new waiting worker refuses forced activation even if only one old tab remains. Saving the edit, closing **all** Inspector clients (including an installed web app window), and reopening is the correct safe action.
+During the first upgrade from the old web shell, its legacy UI may offer a Restart action. The new waiting worker refuses forced activation even if only one old tab remains. Saving the edit, closing **all** Inspector clients (including an installed web app window), giving the browser time to finish its lifecycle transition, and reopening is the correct safe action. If the running version still shows the verified update as waiting after an immediate reopen, save and close every window again; never force a worker activation or clear app data.
 
 ## Release gates
 

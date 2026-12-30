@@ -30,6 +30,18 @@ class ReportSheet {
   final ReportRaster marked;
 }
 
+/// Visible numbered badge bounds on the full marked drawing raster. The source
+/// pin anchor remains [ReportFinding.x]/[ReportFinding.y] even when a leader
+/// moves a label away from an edge or overlapping pin.
+class ReportMarkerBounds {
+  const ReportMarkerBounds(this.left, this.top, this.width, this.height);
+
+  final double left;
+  final double top;
+  final double width;
+  final double height;
+}
+
 class ReportFinding {
   ReportFinding(
     this.number,
@@ -38,8 +50,9 @@ class ReportFinding {
     this.y,
     this.note,
     this.crop,
-    this.photos,
-  );
+    this.photos, {
+    this.marker,
+  });
   final int number;
   final int page;
   final double x;
@@ -47,6 +60,7 @@ class ReportFinding {
   final String note;
   final ReportRaster crop;
   final List<ReportRaster> photos;
+  final ReportMarkerBounds? marker;
 }
 
 String photoLabel(int pin, int index) {

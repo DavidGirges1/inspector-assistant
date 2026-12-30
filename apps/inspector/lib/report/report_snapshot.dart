@@ -9,6 +9,7 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../store.dart';
 import 'report_data.dart';
+import 'report_markers.dart';
 import 'report_photo.dart';
 import 'web_raster_stub.dart' if (dart.library.js_interop) 'web_raster.dart';
 
@@ -175,6 +176,7 @@ Future<ReportSnapshot> readInspectionReport(
   try {
     final sheets = <ReportSheet>[];
     final crops = <String, ReportRaster>{};
+    final markerBounds = <String, ReportMarkerBounds>{};
     final pageNumbers = source.pins.map((pin) => pin.page).toSet().toList()
       ..sort();
     final rasterCount =
@@ -201,7 +203,10 @@ Future<ReportSnapshot> readInspectionReport(
         );
       }
       final page = doc.pages[number - 1];
-      final scale = 1400 / math.max(page.width, page.height);
+      // PdfPage.width/height are already rotated and reflect the rendered
+      // page. The viewer records normalized coordinates in that same display
+      // orientation, so applying PDF /Rotate again would move the anchor.
+      final scale = 1800 / math.max(page.width, page.height);
       final w = math.max(1, (page.width * scale).round());
       final h = math.max(1, (page.height * scale).round());
       final bitmap = await page.render(
@@ -224,20 +229,21 @@ Future<ReportSnapshot> readInspectionReport(
           order: img.ChannelOrder.bgra,
         );
         final pagePins = source.pins.where((p) => p.page == number).toList();
-        for (final pin in pagePins) {
-          if (!pin.x.isFinite ||
-              !pin.y.isFinite ||
-              pin.x < 0 ||
-              pin.x > 1 ||
-              pin.y < 0 ||
-              pin.y > 1) {
-            throw FormatException('Pin ${pin.number} has an invalid position.');
-          }
-          final x = (pin.x * (map.width - 1)).round();
-          final y = (pin.y * (map.height - 1)).round();
-          final cw = math.min(400, map.width), ch = math.min(240, map.height);
-          final left = (x - cw ~/ 2).clamp(0, map.width - cw);
-          final top = (y - ch ~/ 2).clamp(0, map.height - ch);
+        final anchors = [
+          for (final pin in pagePins)
+            RasterAnchor.normalized(
+              pin.id,
+              pin.number,
+              pin.x,
+              pin.y,
+              map.width,
+              map.height,
+            ),
+        ];
+        for (final anchor in anchors) {
+          final cw = math.min(514, map.width), ch = math.min(309, map.height);
+          final left = (anchor.x - cw ~/ 2).clamp(0, map.width - cw);
+          final top = (anchor.y - ch ~/ 2).clamp(0, map.height - ch);
           final crop = img.copyCrop(
             map,
             x: left,
@@ -245,15 +251,30 @@ Future<ReportSnapshot> readInspectionReport(
             width: cw,
             height: ch,
           );
-          _mark(crop, x - left, y - top, pin.number);
-          crops[pin.id] = keep(await _jpeg(crop));
+          // Use the unmarked source for every individual detail crop. Nearby
+          // callouts must not cover a finding's actual evidence.
+          paintReportMarkers(
+            crop,
+            planReportMarkers(cw, ch, [
+              RasterAnchor(
+                anchor.id,
+                anchor.number,
+                anchor.x - left,
+                anchor.y - top,
+              ),
+            ], preferredRadius: 23),
+          );
+          crops[anchor.id] = keep(await _jpeg(crop));
         }
-        for (final pin in pagePins) {
-          _mark(
-            map,
-            (pin.x * (map.width - 1)).round(),
-            (pin.y * (map.height - 1)).round(),
-            pin.number,
+        final markers = planReportMarkers(map.width, map.height, anchors);
+        paintReportMarkers(map, markers);
+        for (final marker in markers) {
+          final bounds = marker.bounds(map.width, map.height);
+          markerBounds[marker.anchor.id] = ReportMarkerBounds(
+            bounds.left,
+            bounds.top,
+            bounds.width,
+            bounds.height,
           );
         }
         sheets.add(ReportSheet(number, keep(await _jpeg(map))));
@@ -278,6 +299,7 @@ Future<ReportSnapshot> readInspectionReport(
           pin.note,
           crops[pin.id]!,
           photos,
+          marker: markerBounds[pin.id]!,
         ),
       );
     }
@@ -290,32 +312,4 @@ Future<ReportSnapshot> readInspectionReport(
   } finally {
     await doc.dispose();
   }
-}
-
-void _mark(img.Image map, int x, int y, int number) {
-  final blue = img.ColorRgb8(19, 64, 115);
-  final white = img.ColorRgb8(255, 255, 255);
-  // A dot stays on the exact point. Shift the label inwards at sheet edges.
-  final label = number.toString();
-  final labelW = 11 + 9 * label.length;
-  final left = (x + 4).clamp(0, math.max(0, map.width - labelW - 1)).toInt();
-  final top = (y - 24).clamp(0, math.max(0, map.height - 22)).toInt();
-  img.fillCircle(map, x: x, y: y, radius: 5, color: white);
-  img.fillCircle(map, x: x, y: y, radius: 3, color: blue);
-  img.fillRect(
-    map,
-    x1: left,
-    y1: top,
-    x2: left + labelW,
-    y2: top + 20,
-    color: blue,
-  );
-  img.drawString(
-    map,
-    label,
-    font: img.arial14,
-    x: left + 4,
-    y: top + 1,
-    color: white,
-  );
 }

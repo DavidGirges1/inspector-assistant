@@ -404,55 +404,18 @@ class _DrawingViewState extends State<DrawingView> {
             child: const ColoredBox(color: Colors.transparent),
           ),
         ),
-        for (final p in [
-          ...pins,
-          if (editing case final draft? when !pins.any((p) => p.id == draft.id))
-            draft,
-        ].where((p) => p.page == page.pageNumber))
-          Positioned(
-            left: p.x * rect.width - 16,
-            top: p.y * rect.height - 16,
-            child: IgnorePointer(
-              child: ExcludeSemantics(
-                // Editable equivalents, including overlapping pins, are
-                // exposed in the register rather than as duplicate stops.
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    shape: p.id == (editing?.id ?? selectedId)
-                        ? BoxShape.rectangle
-                        : BoxShape.circle,
-                    borderRadius: p.id == (editing?.id ?? selectedId)
-                        ? BorderRadius.circular(8)
-                        : null,
-                    color: p.id == (editing?.id ?? selectedId) ? ink : blue,
-                    border: Border.all(color: Colors.white, width: 2),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x550d2533),
-                        blurRadius: 3,
-                        offset: Offset(0, 1),
-                      ),
-                    ],
-                  ),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      '${p.number}',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+        Positioned.fill(
+          child: DrawingPinMarkers(
+            pageSize: rect.size,
+            pins: [
+              ...pins,
+              if (editing case final draft?
+                  when !pins.any((p) => p.id == draft.id))
+                draft,
+            ].where((p) => p.page == page.pageNumber).toList(),
+            selectedId: editing?.id ?? selectedId,
           ),
+        ),
       ],
     ),
   );
@@ -830,6 +793,102 @@ class _DrawingViewState extends State<DrawingView> {
       ),
     );
   }
+}
+
+/// Visual-only anchors. Keep the numbered circle centered at the normalized
+/// PDF position, independent of selection, zoom or overlap. The hit region
+/// beneath this layer and the observation register remain the editable controls.
+class DrawingPinMarkers extends StatelessWidget {
+  const DrawingPinMarkers({
+    super.key,
+    required this.pageSize,
+    required this.pins,
+    required this.selectedId,
+  });
+
+  final Size pageSize;
+  final List<Pin> pins;
+  final String? selectedId;
+  static const markerFrame = 40.0;
+  static const markerCore = 32.0;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: ExcludeSemantics(
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          // Keep the selected pin readable above neighboring overlapping pins;
+          // do not reorder the stored observations or alter their hit targets.
+          for (final pin in [
+            ...pins.where((p) => p.id != selectedId),
+            ...pins.where((p) => p.id == selectedId),
+          ])
+            Positioned(
+              key: ValueKey('drawing-marker-${pin.id}'),
+              left: pin.x * pageSize.width - markerFrame / 2,
+              top: pin.y * pageSize.height - markerFrame / 2,
+              child: SizedBox.square(
+                dimension: markerFrame,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (pin.id == selectedId)
+                      Container(
+                        width: markerFrame,
+                        height: markerFrame,
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: ink, width: 2),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x550d2533),
+                              blurRadius: 3,
+                              offset: Offset(0, 1),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Container(
+                      width: markerCore,
+                      height: markerCore,
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: pin.id == selectedId ? ink : blue,
+                        border: Border.all(color: Colors.white, width: 2),
+                        boxShadow: pin.id == selectedId
+                            ? null
+                            : const [
+                                BoxShadow(
+                                  color: Color(0x550d2533),
+                                  blurRadius: 3,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                      ),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '${pin.number}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Keyboard alternative to pointing directly at an exact spot on a sheet.

@@ -196,3 +196,5 @@ Android forbids replacing a debug-signed APK with a production-signed APK in pla
 2. Verify the `.iab` file exists outside app storage.
 3. Uninstall the old debug build, install the production-signed APK, then tap **Restore backup**.
 4. Future matching-certificate updates are intended to install in place; verify draft preservation on the actual target device. Keep independent backups.
+
+For an invited iPhone Home Screen installation, use the separate [web-only Contabo pilot](../../docs/iphone-pilot-release.md). It polls reviewed main on the VPS when explicitly enabled; it neither dispatches GitHub-hosted builds nor publishes Android binaries.

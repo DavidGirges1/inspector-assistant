@@ -179,7 +179,13 @@ class _LibraryState extends State<Library> {
         );
         final f = await openFile(acceptedTypeGroups: [pdf]);
         if (f == null) return;
-        bytes = await f.readAsBytes();
+        bytes = kIsWeb
+            ? await readWebFieldFile(
+                kind: 'This PDF',
+                length: f.length,
+                read: f.readAsBytes,
+              )
+            : await f.readAsBytes();
         if (!String.fromCharCodes(bytes.take(1024)).contains('%PDF-')) {
           throw const FormatException();
         }
@@ -202,6 +208,8 @@ class _LibraryState extends State<Library> {
           ),
         ),
       );
+    } on FieldFileTooLarge catch (error) {
+      notify(error.message);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -216,7 +224,13 @@ class _LibraryState extends State<Library> {
       widget.updater.setBusy(false);
       widget.tabGuard.setBusy(false);
       if (mounted) {
-        final next = await widget.store.latestEditorDraft();
+        var next = recoverableDraft;
+        try {
+          next = await widget.store.latestEditorDraft();
+        } catch (_) {
+          // A full or unavailable store can also fail this secondary read.
+          // Keep the existing recovery hint and let the engineer retry.
+        }
         if (mounted) {
           setState(() {
             busy = false;
@@ -259,7 +273,9 @@ class _LibraryState extends State<Library> {
           mimeTypes: ['application/octet-stream'],
           uniformTypeIdentifiers: ['public.data'],
         );
-        final file = await openFile(acceptedTypeGroups: [backup]);
+        final file = kIsWeb
+            ? await openFile()
+            : await openFile(acceptedTypeGroups: [backup]);
         if (file == null) return;
         if (await file.length() > maxBackupSize) {
           throw const FormatException(
@@ -312,7 +328,26 @@ class _LibraryState extends State<Library> {
                       backgroundColor: Theme.of(context).colorScheme.error,
                     )
                   : null,
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: () {
+                if (kIsWeb && !delete) {
+                  // Keep the handoff to Files in the user's tap, not after the
+                  // dialog is dismissed. The bytes were prepared before it opened.
+                  try {
+                    requestBrowserDownload(
+                      'inspection-${DateTime.now().millisecondsSinceEpoch}.iab',
+                      MimeType.other.type,
+                      data!,
+                    );
+                  } catch (_) {
+                    Navigator.pop(context, false);
+                    notify(
+                      'Download could not start. Your draft is unchanged.',
+                    );
+                    return;
+                  }
+                }
+                Navigator.pop(context, true);
+              },
               child: Text(delete ? 'Delete draft' : 'Save backup'),
             ),
           ],
@@ -326,6 +361,8 @@ class _LibraryState extends State<Library> {
           setState(() => recoverableDraft = null);
         }
         notify('Draft deleted from this device.');
+      } else if (kIsWeb) {
+        notify('Backup download requested. Check your downloads.');
       } else {
         final result = await FileSaver.instance.saveAs(
           name: 'inspection-${DateTime.now().millisecondsSinceEpoch}',
@@ -334,11 +371,7 @@ class _LibraryState extends State<Library> {
           mimeType: MimeType.other,
         );
         if (result != null) {
-          notify(
-            kIsWeb
-                ? 'Backup download requested. Check your downloads.'
-                : 'Backup saved.',
-          );
+          notify('Backup saved.');
         }
       }
     } on FormatException catch (e) {

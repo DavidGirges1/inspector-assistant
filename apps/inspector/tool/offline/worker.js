@@ -38,7 +38,12 @@ self.addEventListener('activate', event => {
     // Natural browser activation proves no prior controlled clients remain.
     // If a newer installation is in progress, defer cache cleanup rather than
     // deleting that installer's staging cache. A later activation cleans it.
-    if (!self.registration.installing && !self.registration.waiting) {
+    // If storage pressure damaged this release while it was waiting, do
+    // not discard the previous known-good static cache on natural activation.
+    let intact = false;
+    try { intact = (await missingAssets(await caches.open(name))).length === 0; }
+    catch (_) { /* cleanup is optional */ }
+    if (intact && !self.registration.installing && !self.registration.waiting) {
       for (const key of await caches.keys()) {
         if (key.startsWith(prefix) && key !== name) await caches.delete(key);
       }
@@ -47,13 +52,44 @@ self.addEventListener('activate', event => {
   })());
 });
 
+// A live worker is not proof its Cache Storage entries survived disk pressure.
+// Inventory keys only: do not read wasm bytes into RAM or touch private data.
+let repairInFlight;
+async function missingAssets(cache) {
+  const present = new Set((await cache.keys()).map(request => request.url));
+  return [...assetURLs].filter(([url]) => !present.has(url));
+}
+async function describeShell(port, repairMissing) {
+  let complete = false;
+  try {
+    const cache = await caches.open(name);
+    const missing = await missingAssets(cache);
+    complete = missing.length === 0;
+    if (!complete && repairMissing) {
+      port.postMessage({repairing: true});
+      // Concurrent tabs share the repair. Never clear good files or accept
+      // different-release bytes; a failed/incomplete repair is retryable.
+      repairInFlight ??= (async () => {
+        for (const [url, integrity] of missing) {
+          await cache.put(url, await artifact(url, integrity));
+        }
+      })().finally(() => { repairInFlight = undefined; });
+      await repairInFlight;
+      // Another tab or storage pressure could have removed a different entry
+      // (or the cache itself) during the fetch. Never report a stale success.
+      complete = (await missingAssets(await caches.open(name))).length === 0;
+    }
+  } catch (_) { /* disk full, evicted, offline or different release on server */ }
+  port.postMessage({version: shellVersion, appVersion, bootToken: complete ? bootToken : null, complete});
+}
+
 self.addEventListener('message', event => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   // Never honor the legacy SKIP_WAITING command, even from old installed
   // Inspector code. Only natural activation can safely drain suspended tabs.
   if (data.type === 'GET_VERSION' && event.ports && event.ports[0]) {
-    event.ports[0].postMessage({version: shellVersion, appVersion, bootToken});
+    event.waitUntil(describeShell(event.ports[0], data.repairMissing === true));
   }
 });
 

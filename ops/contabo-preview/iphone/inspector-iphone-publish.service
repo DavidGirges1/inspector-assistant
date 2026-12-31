@@ -1,0 +1,26 @@
+[Unit]
+Description=Promote a verified Inspector Assistant web shell only on its protected iPhone origin
+ConditionPathExists=/etc/inspector-iphone/allow-pilot-publication
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=inspector-iphone-publish
+SupplementaryGroups=inspector-iphone-artifact
+Environment=GIT_TERMINAL_PROMPT=0
+Environment=GIT_CONFIG_NOSYSTEM=1
+Environment=GIT_CONFIG_GLOBAL=/dev/null
+Environment=GIT_ALLOW_PROTOCOL=https
+EnvironmentFile=/etc/inspector-iphone/origin.env
+ExecStart=/usr/bin/python3 -B /opt/inspector-iphone-control/ops/release/iphone_pilot.py publish --base /srv/inspector-iphone --inbox /var/lib/inspector-iphone/inbox --origin ${INSPECTOR_IPHONE_ORIGIN} --netrc-file /etc/inspector-iphone/probe.netrc
+UMask=0022
+TimeoutStartSec=6min
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+PrivateDevices=true
+ReadOnlyPaths=/var/lib/inspector-iphone/inbox
+ReadWritePaths=/srv/inspector-iphone
+InaccessiblePaths=-/etc/ssl/private -/var/lib/postgresql
+CapabilityBoundingSet=

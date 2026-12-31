@@ -12,7 +12,10 @@ import 'package:uuid/uuid.dart';
 
 import 'backup.dart';
 import 'editor.dart';
+import 'field_file_limits.dart';
 import 'inspection_theme.dart';
+import 'local_files_stub.dart'
+    if (dart.library.js_interop) 'local_files_web.dart';
 import 'observation_index.dart';
 import 'report/inspection_report.dart';
 import 'store.dart';
@@ -21,6 +24,7 @@ import 'updates/updater.dart';
 
 part 'library_screen.dart';
 part 'drawing_screen.dart';
+part 'browser_storage_status.dart';
 
 const ink = FieldColors.ink;
 const blue = FieldColors.accent;
@@ -239,6 +243,7 @@ Future<void> _showUpdateDetails(
                   'or browser data removes them. Save a .iab backup to keep a '
                   'restorable copy.',
                 ),
+                if (kIsWeb) const BrowserStorageStatus(),
                 const Divider(height: 32),
               ] else
                 const SizedBox(height: 16),

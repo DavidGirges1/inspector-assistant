@@ -3,8 +3,11 @@
 
 // A sealed startup waits for the exact, integrity-checked shell before opening
 // the local database. An unsealed developer build still uses Flutter normally.
-function startInspector() {
-  _flutter.loader.load();
+async function startInspector() {
+  // On an uncontrolled first visit HTML can straddle a publish. Load the
+  // adapter only after the exact sealed worker controls this page (or in dev).
+  await import(new URL('local-files.js', document.baseURI).href);
+  return _flutter.loader.load();
 }
 const inspectorSealed = /* inspector-release-offline */ false;
 if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigator))) {
@@ -21,6 +24,9 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
     };
     let registration = null;
     let isBusy = false;
+    const switchAfterSave = 'The current offline app files are incomplete, but an update is ready. Save any open work, close all Inspector tabs and windows, then reopen.';
+    const stagedError = 'The staged update is incomplete. Reconnect and check again.';
+    const repairError = 'The offline app files are incomplete. Reconnect and try again. Your inspections have not been changed.';
     let started = false;
     let initialError = null;
     let runningCheck = null;
@@ -29,6 +35,7 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
     let lastWaiting = null;
     let latestInstalling = null;
     const watched = new WeakSet();
+    const repairingWaiting = new WeakSet();
 
     function emit() {
       window.dispatchEvent(new CustomEvent('inspector-shell-state', {detail: {...state}}));
@@ -42,7 +49,7 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
       if (retry) retry.hidden = !canRetry;
     }
 
-    function queryWorkerVersion(worker) {
+    function queryWorkerVersion(worker, repairMissing = false) {
       return new Promise(resolve => {
         if (!worker) return resolve(null);
         const mc = new MessageChannel();
@@ -53,8 +60,16 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
           resolve(result);
         };
         timer = setTimeout(() => finish(null), 5000);
-        mc.port1.onmessage = ev => finish(ev.data || null);
-        try { worker.postMessage({type: 'GET_VERSION'}, [mc.port2]); }
+        mc.port1.onmessage = ev => {
+          if (ev.data?.repairing) {
+            clearTimeout(timer);
+            timer = setTimeout(() => finish({complete: false}), 120000);
+            if (!started && worker === navigator.serviceWorker.controller) showStartup('Restoring verified offline app files…', true);
+          } else {
+            finish(ev.data || null);
+          }
+        };
+        try { worker.postMessage({type: 'GET_VERSION', repairMissing}, [mc.port2]); }
         catch (_) { finish(null); }
       });
     }
@@ -65,20 +80,29 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
       const controller = navigator.serviceWorker.controller;
       const waiting = registration.waiting;
       const [info, wInfo] = await Promise.all([
-        queryWorkerVersion(controller), queryWorkerVersion(waiting),
+        queryWorkerVersion(controller, navigator.onLine), queryWorkerVersion(waiting),
       ]);
       // Ignore stale async answers (e.g. an installer replaced its predecessor).
       if (run !== syncNumber) return;
       if (controller !== navigator.serviceWorker.controller || waiting !== registration.waiting) {
         return syncVersions();
       }
-      state.offlineReady = Boolean(info && info.bootToken === bootToken);
+      if ([repairError, stagedError, switchAfterSave].includes(state.error)) state.error = null;
+      const incomplete = info?.complete === false;
+      state.offlineReady = Boolean(info?.complete && info.bootToken === bootToken);
       if (state.offlineReady) {
         state.version = info.version;
         state.appVersion = info.appVersion;
         if (!started) {
           started = true;
-          startInspector();
+          startInspector().catch(() => {
+            started = false;
+            state.state = 'error';
+            state.offlineReady = false;
+            state.error = 'The local app could not start. Try again; do not clear your saved data.';
+            showStartup(state.error, true);
+            emit();
+          });
         }
       } else if (controller && !started) {
         showStartup('A different app release is installed. Close all Inspector tabs and reopen. Your saved work stays on this device.', true);
@@ -87,14 +111,25 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
         lastWaiting = waiting;
         state.postponed = false;
       }
-      state.waitingVersion = wInfo?.version || '';
-      state.waitingAppVersion = wInfo?.appVersion || '';
-      if (!started && registration.active?.state === 'activated') {
+      // An intentional rollback may stage a previously sealed worker that
+      // predates the inventory field; retain its version receipt, without
+      // relaxing the stricter check for the running (matching) bootstrap.
+      const staged = Boolean(wInfo?.bootToken && wInfo.complete !== false);
+      state.waitingVersion = staged ? wInfo.version : '';
+      state.waitingAppVersion = staged ? wInfo.appVersion : '';
+      if (incomplete) {
+        state.state = 'error';
+        state.error = staged ? switchAfterSave : repairError;
+        showStartup(state.error, !staged);
+      } else if (waiting && wInfo?.complete === false) {
+        state.state = 'error';
+        state.error = stagedError;
+      } else if (!started && registration.active?.state === 'activated') {
         // An uncontrolled hard reload can bypass the old worker but must not
         // launch against different files or silently claim a verified update.
         state.state = 'error';
         showStartup('Close every Inspector tab, including this one, and reopen to use the installed release.', true);
-      } else if (waiting && wInfo) {
+      } else if (waiting && staged) {
         state.state = 'update-ready';
       } else if (registration.installing || waiting) {
         state.state = started ? 'update-downloading' : 'installing';
@@ -108,6 +143,15 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
         showStartup('Close every Inspector tab, including this one, and reopen to use the installed release.', true);
       }
       emit();
+      // Never hold a healthy active workspace's first frame behind repairs
+      // to an optional waiting update. Only re-sync on success (no retry
+      // loops on full storage, a broken publisher or a disconnected phone).
+      if (waiting && wInfo?.complete === false && navigator.onLine && !repairingWaiting.has(waiting)) {
+        repairingWaiting.add(waiting);
+        queryWorkerVersion(waiting, true).then(repaired => {
+          if (repaired?.complete && registration.waiting === waiting) syncVersions();
+        }).finally(() => repairingWaiting.delete(waiting));
+      }
     }
 
     function watchInstalling(worker) {
@@ -197,7 +241,9 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
         if (document.visibilityState === 'visible' && navigator.onLine && !reg.installing) checkForUpdates(false);
       };
       foregroundCheck();
-      window.addEventListener('online', foregroundCheck);
+      // A short outage must not leave an aborted update behind the usual
+      // foreground throttle. Hidden apps still check when next visible.
+      window.addEventListener('online', () => { lastCheckAt = 0; foregroundCheck(); });
       window.addEventListener('pageshow', foregroundCheck);
       document.addEventListener('visibilitychange', foregroundCheck);
       setInterval(foregroundCheck, 15 * 60 * 1000);
@@ -209,5 +255,8 @@ if (inspectorSealed && (!window.isSecureContext || !('serviceWorker' in navigato
     });
   })();
 } else {
-  startInspector();
+  startInspector().catch(() => {
+    const label = document.querySelector('#inspection-start span');
+    if (label) label.textContent = 'The local app could not start. Reload this page to try again.';
+  });
 }

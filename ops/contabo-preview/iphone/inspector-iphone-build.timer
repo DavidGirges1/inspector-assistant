@@ -1,0 +1,13 @@
+[Unit]
+Description=Poll reviewed main on Contabo (no GitHub Actions or public webhook)
+ConditionPathExists=/etc/inspector-iphone/allow-automatic-updates
+ConditionPathExists=/etc/inspector-iphone/shared-slot.env
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=20s
+Unit=inspector-iphone-build.service
+
+[Install]
+WantedBy=timers.target

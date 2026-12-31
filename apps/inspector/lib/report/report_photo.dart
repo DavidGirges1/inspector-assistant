@@ -5,6 +5,34 @@ import 'package:image/image.dart' as img;
 
 import 'report_data.dart';
 
+/// Apply the same header/size checks at web capture and later at export.
+/// Do not transcode or change the evidence saved in SQLite or a backup.
+img.DecodeInfo checkWebPhotoHeader(Uint8List bytes, {int? pinNumber}) {
+  final subject = pinNumber == null
+      ? 'This photo'
+      : 'The photo on pin $pinNumber';
+  img.DecodeInfo? header;
+  try {
+    header = img.findDecoderForData(bytes)?.startDecode(bytes);
+  } catch (_) {
+    // Some incomplete files fail during header parsing instead of returning null.
+  }
+  if (header == null) {
+    throw FormatException(
+      '$subject could not be read. Choose a JPEG, PNG or WebP copy. '
+      'For new iPhone photos, choose Camera → Formats → Most Compatible.',
+    );
+  }
+  if (header.width <= 0 ||
+      header.height <= 0 ||
+      header.width * header.height > 60000000) {
+    throw FormatException(
+      '$subject is too large to export. Choose a smaller copy.',
+    );
+  }
+  return header;
+}
+
 /// Web video-frame readback can use a different stride from its EXIF-oriented
 /// dimensions. Decode these JPEGs to oriented RGB pixels before exporting.
 ReportRaster? orientedReportJpeg(

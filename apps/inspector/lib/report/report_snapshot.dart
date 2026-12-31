@@ -7,13 +7,13 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:image/image.dart' as img;
 import 'package:pdfrx/pdfrx.dart';
 
+import '../field_file_limits.dart';
 import '../store.dart';
 import 'report_data.dart';
 import 'report_markers.dart';
 import 'report_photo.dart';
 import 'web_raster_stub.dart' if (dart.library.js_interop) 'web_raster.dart';
 
-const _sourceLimit = 128 * 1024 * 1024;
 const _outputImageLimit = 64 * 1024 * 1024;
 
 Future<ReportRaster> _jpeg(img.Image image) async {
@@ -34,19 +34,7 @@ Future<ReportRaster> _jpeg(img.Image image) async {
 Future<ReportRaster> _photo(Uint8List bytes, int pinNumber) async {
   if (kIsWeb) {
     // Reject huge sources before the browser allocates a decoded bitmap.
-    final header = img.findDecoderForData(bytes)?.startDecode(bytes);
-    if (header == null) {
-      throw FormatException(
-        'The photo on pin $pinNumber could not be read. Use a JPEG, PNG or WebP photo.',
-      );
-    }
-    if (header.width <= 0 ||
-        header.height <= 0 ||
-        header.width * header.height > 60000000) {
-      throw FormatException(
-        'A photo on pin $pinNumber is too large to export.',
-      );
-    }
+    final header = checkWebPhotoHeader(bytes, pinNumber: pinNumber);
     try {
       return await webPhoto(bytes, pinNumber);
     } catch (_) {
@@ -136,7 +124,7 @@ Future<LocalEvidence> loadLocalEvidence(SiteStore store, Drawing drawing) =>
         );
       }
       if (row.read<int>('plan_bytes') + row.read<int>('photo_bytes') >
-              _sourceLimit ||
+              maxPortableSourceBytes ||
           row.read<int>('photo_count') > 600) {
         throw const FormatException(
           'This draft is too large for on-device export (128 MiB or 600 photos). No notes or photos were removed.',

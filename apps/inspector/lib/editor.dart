@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
+import 'field_file_limits.dart';
+import 'report/report_photo.dart' show checkWebPhotoHeader;
 import 'store.dart';
 
 part 'editor_photos.dart';
@@ -137,6 +139,8 @@ class _NoteEditorState extends State<NoteEditor> {
     });
     try {
       await change();
+    } on FieldFileTooLarge catch (error) {
+      actionError = error.message;
     } on PlatformException catch (e) {
       final code = e.code.toLowerCase();
       if (code.contains('denied') || code.contains('permission')) {
@@ -164,24 +168,46 @@ class _NoteEditorState extends State<NoteEditor> {
   Future<void> attach(ImageSource source) => action(() async {
     // Persist the editor draft BEFORE opening Android's camera activity so
     // process death cannot lose the note or target pin association.
-    await writes;
-    await _persistDraft(
-      text.text,
-      awaitingCamera: source == ImageSource.camera,
-    );
+    if (!kIsWeb) {
+      await writes;
+      await _persistDraft(
+        text.text,
+        awaitingCamera: source == ImageSource.camera,
+      );
+      if (!mounted) return;
+    }
+    // A web chooser must start inside the tap, not after a SQLite round trip.
+    // Typed notes already enqueue draft writes; wait for them before committing.
     final file =
         await (widget.pickPhoto?.call(source) ??
             ImagePicker().pickImage(
               source: source,
               requestFullMetadata: false,
             ));
+    if (!mounted) return;
     if (file == null) {
-      await _persistDraft(text.text, awaitingCamera: false);
+      if (!kIsWeb) await _persistDraft(text.text, awaitingCamera: false);
       return;
     }
+    final bytes = kIsWeb
+        ? await readWebFieldFile(
+            kind: 'This photo',
+            length: file.length,
+            read: file.readAsBytes,
+          )
+        : await file.readAsBytes();
     if (!mounted) return;
-    final photo = (id: const Uuid().v4(), bytes: await file.readAsBytes());
+    if (kIsWeb) {
+      try {
+        checkWebPhotoHeader(bytes);
+      } on FormatException catch (error) {
+        actionError = error.message;
+        return;
+      }
+    }
+    final photo = (id: const Uuid().v4(), bytes: bytes);
     await writes;
+    if (!mounted) return;
     await widget.store.saveWithPhoto(
       widget.drawing,
       widget.pin,

@@ -14,7 +14,7 @@ BOOT_ON = "/* inspector-release-offline */ true"
 BOOT_TOKEN = re.compile(r"(/\* inspector-boot-token \*/ \x27)(?:__INSPECTOR_BOOT_TOKEN__|[a-f0-9]{64})(\x27)")
 ROOT_ASSETS = {
     "index.html", "manifest.json", "favicon.png", "version.json",
-    "flutter_bootstrap.js", "flutter.js", "main.dart.js",
+    "flutter_bootstrap.js", "flutter.js", "main.dart.js", "local-files.js",
     "sqlite3.wasm", "drift_worker.js",
 }
 # Pin the SDK fallback font and app-owned report/sample files, never user drawings or photos.
@@ -24,7 +24,10 @@ BUNDLED = {
     "assets/assets/report/DejaVuSans.ttf": "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e",
     "assets/assets/report/FONT-LICENSE.txt": "63d3ba759d12804c5b31a9d5940d855c1820d1f5999e6b0872eb1c7ff045fbc9",
 }
-REQUIRED = {"index.html", "flutter_bootstrap.js", "main.dart.js", "sqlite3.wasm", "drift_worker.js"}
+REQUIRED = {
+    "index.html", "flutter_bootstrap.js", "main.dart.js", "sqlite3.wasm", "drift_worker.js",
+    "local-files.js", "manifest.json", "icons/Icon-192.png",  # Home Screen touch icon
+}
 # Only known app code, Flutter rendering assets and bundled PDF renderer files.
 ASSET = re.compile(
     r"(?:icons/Icon-(?:maskable-)?(?:192|512)\.png"
@@ -99,6 +102,10 @@ def seal(root):
             raise ValueError("empty static asset: " + rel)
         files[rel] = "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
         total += len(data)
+    install_manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    icons = {icon["src"] for icon in install_manifest["icons"]}
+    if not icons or not icons <= files.keys():
+        raise ValueError("Home Screen manifest references missing or unsealed icons")
     # A cached manifest alone is not enough: every referenced font must be in the shell.
     font_manifest = json.loads((root / "assets/FontManifest.json").read_text(encoding="utf-8"))
     fonts = {"assets/" + font["asset"] for family in font_manifest for font in family["fonts"]}

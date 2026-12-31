@@ -1,0 +1,34 @@
+[Unit]
+Description=Build changed reviewed Inspector Assistant main for the iPhone pilot
+Wants=network-online.target
+After=network-online.target
+OnSuccess=inspector-iphone-publish.service
+
+[Service]
+Type=oneshot
+User=inspector-iphone-build
+Group=inspector-iphone-artifact
+EnvironmentFile=-/etc/inspector-iphone/shared-slot.env
+Environment=HOME=/var/cache/inspector-iphone
+Environment=PATH=/opt/inspector-iphone-flutter/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+Environment=GIT_CONFIG_NOSYSTEM=1
+Environment=GIT_CONFIG_GLOBAL=/dev/null
+Environment=GIT_ALLOW_PROTOCOL=https
+Environment=FLUTTER_SUPPRESS_ANALYTICS=true
+Environment=DART_SUPPRESS_ANALYTICS=true
+WorkingDirectory=/var/cache/inspector-iphone
+ExecStart=/usr/bin/python3 -B /opt/inspector-iphone-control/ops/release/iphone_pilot.py build --inbox /var/lib/inspector-iphone/inbox
+UMask=0027
+Nice=10
+CPUQuota=140%
+MemoryMax=4G
+TimeoutStartSec=45min
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+PrivateDevices=true
+InaccessiblePaths=/srv /etc/inspector-iphone -/etc/ssl/private -/var/lib/postgresql
+ReadWritePaths=/var/cache/inspector-iphone /var/lib/inspector-iphone/inbox /opt/inspector-iphone-flutter/bin/cache
+CapabilityBoundingSet=

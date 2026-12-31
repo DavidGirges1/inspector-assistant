@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
+import '../local_files_stub.dart'
+    if (dart.library.js_interop) '../local_files_web.dart';
 import '../store.dart';
 import 'report_data.dart';
 import 'report_pdf.dart';
@@ -67,6 +69,14 @@ Future<void> showInspectionReport(
       // The second, explicit user gesture opens the native picker / browser download.
       final name =
           'inspection-draft-${DateTime.now().toUtc().millisecondsSinceEpoch}';
+      if (kIsWeb) {
+        requestBrowserDownload(
+          '$name.${format.extension}',
+          format.mime.type,
+          bytes,
+        );
+        return true;
+      }
       return await FileSaver.instance.saveAs(
             name: name,
             bytes: bytes,

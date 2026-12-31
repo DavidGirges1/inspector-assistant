@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:inspector_assistant/main.dart';
@@ -31,6 +33,24 @@ class _RegisterStore extends SiteStore {
   }
 }
 
+class _UnavailableStore extends _RegisterStore {
+  _UnavailableStore() : super([]);
+  int attempts = 0;
+
+  @override
+  Future<Drawing> openSample(Uint8List bytes) async {
+    attempts++;
+    throw StateError('Synthetic storage unavailable');
+  }
+
+  @override
+  Future<EditorDraft?> latestEditorDraft({
+    bool awaitingCameraOnly = false,
+  }) async {
+    throw StateError('Synthetic storage unavailable');
+  }
+}
+
 Future<void> _open(
   WidgetTester tester,
   _RegisterStore store, {
@@ -60,6 +80,26 @@ Future<void> _open(
 }
 
 void main() {
+  testWidgets(
+    'unavailable draft storage does not trap the user in a busy register',
+    (tester) async {
+      final store = _UnavailableStore();
+      await _open(tester, store, width: 390);
+      final sample = find.text('Try a sample drawing');
+      for (var i = 1; i <= 2; i++) {
+        await tester.ensureVisible(sample);
+        await tester.tap(sample);
+        await tester.pumpAndSettle();
+        expect(store.attempts, i);
+        expect(
+          find.textContaining('Could not open this drawing'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
   testWidgets(
     'compact empty register exposes import, sample and restore with large text',
     (tester) async {
